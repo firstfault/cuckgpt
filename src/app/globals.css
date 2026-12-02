@@ -1,0 +1,81 @@
+@import "tailwindcss";
+
+/*
+ * Palette: warm paper + ink, one oxblood accent (the velvet armchair).
+ * The accent is reserved for the brand mark and the primary "cook" action.
+ */
+:root {
+  --paper: #f3eee5;
+  --surface: #fbf8f2;
+  --sunken: #ebe4d8;
+  --ink: #1c1a17;
+  --muted: #625b50;
+  --line: #ddd4c3;
+  --accent: #8e2a2a;
+  --accent-ink: #fdf6ee;
+  --mine: #1c1a17;
+  --mine-ink: #f7f2e9;
+  --danger: #a3261f;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #13110f;
+    --surface: #1c1916;
+    --sunken: #0e0c0b;
+    --ink: #efe8dc;
+    --muted: #a39b8e;
+    --line: #322d27;
+    --accent: #d2554b;
+    --accent-ink: #1a0f0d;
+    --mine: #efe8dc;
+    --mine-ink: #161310;
+    --danger: #f07a70;
+  }
+}
+
+@theme inline {
+  --color-paper: var(--paper);
+  --color-surface: var(--surface);
+  --color-sunken: var(--sunken);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-accent: var(--accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-mine: var(--mine);
+  --color-mine-ink: var(--mine-ink);
+  --color-danger: var(--danger);
+  --font-sans: var(--font-bricolage);
+}
+
+html {
+  color-scheme: light dark;
+}
+
+body {
+  background: var(--paper);
+  color: var(--ink);
+}
+
+:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+.animate-rise {
+  animation: rise 180ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-rise {
+    animation: none;
+  }
+}
