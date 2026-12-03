@@ -4,12 +4,13 @@ import {
   RawMessageSchema,
   compareSnowflakes,
   toImportedMessage,
+  toPin,
   type DiscordDm,
   type DiscordProfile,
   type ImportedMessage,
   type RawMessage,
 } from "@/lib/discord";
-import { LIMITS } from "@/lib/schema";
+import { LIMITS, type Pin } from "@/lib/schema";
 import type { LoadedImage } from "./images";
 
 const EXTENSION: Record<LoadedImage["mediaType"], string> = {
@@ -46,6 +47,12 @@ const RawChannel = z.object({
 });
 
 const RateLimitBody = z.object({ retry_after: z.number() });
+
+const PinsPage = z.object({
+  items: z.array(z.object({ pinned_at: z.string(), message: RawMessageSchema })),
+  has_more: z.boolean(),
+});
+const PINS_PAGE_SIZE = 50;
 
 /* ---------- Errors ---------- */
 
@@ -167,6 +174,26 @@ export class DiscordClient {
       .map((m) => toImportedMessage(m, me.id))
       .filter((m): m is ImportedMessage => m !== null)
       .slice(-LIMITS.messages);
+  }
+
+  /** Pinned messages, most recently pinned first. */
+  async pins(channelId: string): Promise<Pin[]> {
+    const [me, raw] = await Promise.all([this.get("/users/@me", RawUser), this.pinnedMessages(channelId)]);
+    return raw.slice(0, LIMITS.pins).map((m) => toPin(m, me.id));
+  }
+
+  private async pinnedMessages(channelId: string): Promise<RawMessage[]> {
+    const out: RawMessage[] = [];
+    let before: string | undefined;
+    while (out.length < LIMITS.pins) {
+      const query = new URLSearchParams({ limit: String(PINS_PAGE_SIZE) });
+      if (before) query.set("before", before);
+      const page = await this.get(`/channels/${channelId}/messages/pins?${query}`, PinsPage);
+      out.push(...page.items.map((item) => item.message));
+      if (!page.has_more || !page.items.length) break;
+      before = page.items[page.items.length - 1].pinned_at;
+    }
+    return out;
   }
 
   /** Sends text and/or images (already decoded) as one message. */

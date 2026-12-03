@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import { Fragment, useState } from "react";
-import type { LinkPreview } from "@/lib/schema";
+import type { GifPick, LinkPreview } from "@/lib/schema";
 
 const URL_PATTERN = /(https?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]])/g;
 
@@ -67,6 +67,31 @@ function LinkCard({ link }: { link: LinkPreview }) {
     </a>
   ) : (
     <div className={className}>{body}</div>
+  );
+}
+
+/** A GIF a suggested reply would send: its preview frame, or its name when there's no preview. */
+export function GifThumb({ gif, dimmed = false }: { gif: GifPick; dimmed?: boolean }) {
+  const [failed, setFailed] = useState(false);
+  return (
+    <span className={`flex items-center gap-2 ${dimmed ? "opacity-70" : ""}`}>
+      {gif.previewSrc && !failed ? (
+        <Image
+          src={gif.previewSrc}
+          alt={`GIF: ${gif.description}`}
+          width={96}
+          height={96}
+          unoptimized
+          onError={() => setFailed(true)}
+          className="h-24 w-auto max-w-40 rounded-xl bg-sunken object-cover"
+        />
+      ) : (
+        <span className="rounded-2xl border border-line bg-paper px-3 py-1.5 text-sm">{gif.description}</span>
+      )}
+      <span className="rounded bg-ink px-1 text-[10px] font-bold text-paper" aria-hidden>
+        GIF
+      </span>
+    </span>
   );
 }
 

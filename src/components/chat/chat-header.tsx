@@ -1,11 +1,55 @@
 "use client";
 
 import { useId, useState } from "react";
-import { Menu, NotebookPen, PlaneTakeoff, RefreshCw, Trash2 } from "lucide-react";
+import { Menu, NotebookPen, Pin, PlaneTakeoff, RefreshCw, Trash2 } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
 import { cn } from "@/lib/cn";
 import { actions } from "@/lib/store";
 import { ChatSourceKind, LIMITS, type Chat } from "@/lib/schema";
+import { scrollToMessage } from "./chat-event";
+
+enum Panel {
+  About = "about",
+  Pins = "pins",
+}
+
+const pinDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" });
+
+const PANEL_BUTTON =
+  "flex h-11 items-center gap-2 rounded-lg px-3 text-sm font-medium text-muted hover:bg-sunken hover:text-ink aria-expanded:bg-sunken aria-expanded:text-ink";
+
+function PinList({ chat, onJump }: { chat: Chat; onJump: () => void }) {
+  const name = chat.name.trim() || "Her";
+  const inChat = new Set(chat.messages.flatMap((m) => (m.externalId ? [m.externalId] : [])));
+  return (
+    <ul className="mx-auto grid max-h-72 max-w-2xl gap-1 overflow-y-auto px-4 py-3" aria-label="Pinned messages">
+      {chat.pins.map((pin) => {
+        const jumpable = inChat.has(pin.externalId);
+        return (
+          <li key={pin.externalId}>
+            <button
+              type="button"
+              disabled={!jumpable}
+              onClick={() => {
+                onJump();
+                // After the panel closes, so the layout doesn't shift under the scroll.
+                requestAnimationFrame(() => scrollToMessage(pin.externalId));
+              }}
+              className="grid w-full gap-0.5 rounded-lg px-3 py-2 text-left enabled:hover:bg-sunken disabled:cursor-default"
+            >
+              <span className="text-xs text-muted">
+                <span className="font-medium text-ink">{pin.from === "me" ? "You" : name}</span> ·{" "}
+                {pinDate.format(pin.at)}
+                {!jumpable && " · older than this chat"}
+              </span>
+              <span className="line-clamp-2 text-sm">{pin.text}</span>
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
 
 type Props = {
   chat: Chat;
@@ -19,8 +63,9 @@ type Props = {
 
 export function ChatHeader({ chat, accountNote, syncing, onSync, onToggleAutopilot, onOpenMenu }: Props) {
   const discord = chat.source.kind === ChatSourceKind.Discord ? chat.source : null;
-  const [open, setOpen] = useState(false);
+  const [panel, setPanel] = useState<Panel | null>(null);
   const panelId = useId();
+  const toggle = (p: Panel) => setPanel((current) => (current === p ? null : p));
   const name = chat.name.trim() || "Untitled";
 
   function remove() {
@@ -79,12 +124,27 @@ export function ChatHeader({ chat, accountNote, syncing, onSync, onToggleAutopil
           </button>
         )}
 
+        {chat.pins.length > 0 && (
+          <button
+            type="button"
+            onClick={() => toggle(Panel.Pins)}
+            aria-expanded={panel === Panel.Pins}
+            aria-controls={panelId}
+            className={PANEL_BUTTON}
+          >
+            <Pin className="size-4" aria-hidden />
+            <span className="hidden sm:inline">Pins</span>
+            <span className="sr-only sm:hidden">Pinned messages</span>
+            <span className="text-xs tabular-nums">{chat.pins.length}</span>
+          </button>
+        )}
+
         <button
           type="button"
-          onClick={() => setOpen((v) => !v)}
-          aria-expanded={open}
+          onClick={() => toggle(Panel.About)}
+          aria-expanded={panel === Panel.About}
           aria-controls={panelId}
-          className="flex h-11 items-center gap-2 rounded-lg px-3 text-sm font-medium text-muted hover:bg-sunken hover:text-ink aria-expanded:bg-sunken aria-expanded:text-ink"
+          className={PANEL_BUTTON}
         >
           <NotebookPen className="size-4" aria-hidden />
           <span className="hidden sm:inline">About her</span>
@@ -100,7 +160,13 @@ export function ChatHeader({ chat, accountNote, syncing, onSync, onToggleAutopil
         </button>
       </header>
 
-      {open && (
+      {panel === Panel.Pins && chat.pins.length > 0 && (
+        <div id={panelId} className="animate-rise border-t border-line bg-surface">
+          <PinList chat={chat} onJump={() => setPanel(null)} />
+        </div>
+      )}
+
+      {panel === Panel.About && (
         <div id={panelId} className="animate-rise border-t border-line bg-surface">
           <div className="mx-auto grid max-w-2xl gap-4 px-4 py-4 sm:grid-cols-[12rem_1fr]">
             <label className="grid content-start gap-1.5 text-sm font-medium">

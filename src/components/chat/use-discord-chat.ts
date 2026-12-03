@@ -1,9 +1,20 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { messageImages, messageLinks, messageText, toImportedMessage } from "@/lib/discord";
+import {
+  ReactionChangeKind,
+  callEvent,
+  emojiLabel,
+  messageImages,
+  messageLinks,
+  messageText,
+  toImportedMessage,
+  type ReactionChange,
+} from "@/lib/discord";
 import { discordApi } from "@/lib/discord-client";
-import { ChatSourceKind, type Chat, type ImageRef } from "@/lib/schema";
+import { ReactionEventKind, type ReactionEvent } from "@/lib/discord-gateway";
+import { isTurn, lastTurn } from "@/lib/chat-events";
+import { ChatSourceKind, type Chat, type ImageRef, type ReplyOption } from "@/lib/schema";
 import {
   actions,
   chatAccount,
@@ -50,6 +61,18 @@ export function textMessages(bubbles: string[]): OutgoingMessage[] {
   return bubbles.map((text) => ({ text, images: [] }));
 }
 
+/** A reply option's texts, then its GIF as a link (Discord turns it back into the GIF). */
+export function optionMessages(option: ReplyOption): OutgoingMessage[] {
+  return textMessages(option.gif ? [...option.bubbles, option.gif.url] : option.bubbles);
+}
+
+/** The option as plain text, e.g. for the clipboard or the message box. */
+export function optionText(option: ReplyOption): string {
+  return optionMessages(option)
+    .map((m) => m.text)
+    .join("\n");
+}
+
 export type LiveChatEvents = {
   /** A new message from her landed in an imported chat. */
   onIncoming: (chatId: string) => void;
@@ -61,6 +84,21 @@ export type LiveChatEvents = {
 type Options = LiveChatEvents & { accounts: DiscordConnection[] };
 
 const NOT_CONNECTED = "This chat's Discord account isn't connected. Add it in settings.";
+
+function reactionChange(accountId: string, e: ReactionEvent): ReactionChange | null {
+  const emoji = e.emoji ? emojiLabel(e.emoji) : null;
+  const by = e.user_id === accountId ? "me" : "them";
+  switch (e.kind) {
+    case ReactionEventKind.Add:
+      return emoji ? { kind: ReactionChangeKind.Add, emoji, by } : null;
+    case ReactionEventKind.Remove:
+      return emoji ? { kind: ReactionChangeKind.Remove, emoji, by } : null;
+    case ReactionEventKind.RemoveAll:
+      return { kind: ReactionChangeKind.Clear };
+    case ReactionEventKind.RemoveEmoji:
+      return emoji ? { kind: ReactionChangeKind.Clear, emoji } : null;
+  }
+}
 
 export function useDiscordChat({ accounts, ...events }: Options) {
   const [pending, setPending] = useState<{ chatId: string; messages: OutgoingMessage[] } | null>(null);
@@ -104,17 +142,27 @@ export function useDiscordChat({ accounts, ...events }: Options) {
     if (!token || chat.source.kind !== ChatSourceKind.Discord) return 0;
     setSyncingChatId(chat.id);
     try {
-      const incoming = await discordApi.history(token, chat.source.channelId, latestExternalId(chat));
+      const [incoming] = await Promise.all([
+        discordApi.history(token, chat.source.channelId, latestExternalId(chat)),
+        refreshPins(chat, token),
+      ]);
       const viewing = !document.hidden && readState().activeChatId === chat.id;
       const added = actions.appendImported(chat.id, incoming, { countUnread: !viewing });
-      // Only the newest message matters: if it's hers, she's waiting on a reply.
-      const newest = added.at(-1);
+      // Only the newest turn matters: if it's her text, she's waiting on a reply.
+      const newest = lastTurn(added);
       if (newest?.from === "them") eventsRef.current.onIncoming(chat.id);
       else if (newest?.from === "me") eventsRef.current.onMineElsewhere(chat.id);
       return added.length;
     } finally {
       setSyncingChatId(null);
     }
+  }
+
+  /** Pins are extra context, so a failed refresh keeps the ones the chat has. */
+  async function refreshPins(chat: Chat, token: string) {
+    if (chat.source.kind !== ChatSourceKind.Discord) return;
+    const pins = await discordApi.pins(token, chat.source.channelId).catch(() => null);
+    if (pins) actions.setPins(chat.id, pins);
   }
 
   async function catchUp(accountId: string) {
@@ -141,7 +189,8 @@ export function useDiscordChat({ accounts, ...events }: Options) {
         const viewing = !document.hidden && chat !== undefined && chat.id === s.activeChatId;
         const result = actions.applyLiveMessage(accountId, channelId, message, { countUnread: !viewing });
         // Not added means this app already had it, e.g. the echo of something it just sent.
-        if (!result?.added) return;
+        // Not a turn: her calls and anyone's pins neither need an answer nor answer her.
+        if (!result?.added || !isTurn(message)) return;
         if (message.from === "me") {
           eventsRef.current.onMineElsewhere(result.chatId);
           return;
@@ -153,18 +202,33 @@ export function useDiscordChat({ accounts, ...events }: Options) {
       onMessageUpdate: (accountId, patch) => {
         // Discord sends link previews as a follow-up edit that often has embeds but no content.
         const hasText = patch.content !== undefined;
-        if (!hasText && !patch.embeds) return;
+        if (!hasText && !patch.embeds && !patch.call) return;
         const body = {
           content: patch.content ?? "",
           attachments: patch.attachments ?? [],
           sticker_items: patch.sticker_items ?? [],
           embeds: patch.embeds ?? [],
+          poll: patch.poll,
         };
         actions.editLiveMessage(accountId, patch.channel_id, patch.id, {
           text: hasText ? messageText(body) : undefined,
           images: patch.attachments ? messageImages(body) : undefined,
           links: patch.embeds ? messageLinks(body) : undefined,
+          edited: Boolean(patch.edited_timestamp),
+          call: patch.call ? callEvent(patch.call, accountId) : undefined,
         });
+      },
+
+      onReaction: (accountId, event) => {
+        const change = reactionChange(accountId, event);
+        if (change) actions.updateReactions(accountId, event.channel_id, event.message_id, change);
+      },
+
+      onPinsUpdate: (accountId, channelId) => {
+        const s = readState();
+        const chat = findDiscordChat(s, accountId, channelId);
+        const token = s.discordAccounts.find((a) => a.me.id === accountId)?.token;
+        if (chat && token) void refreshPins(chat, token);
       },
 
       onMessageDelete: (accountId, channelId, messageId) =>

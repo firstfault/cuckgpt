@@ -124,8 +124,12 @@ function DmPicker({
     setImporting(dm.channelId);
     setImportError(null);
     try {
-      const history = await discordApi.history(account.token, dm.channelId);
-      actions.importDiscordChat(accountId, dm, history);
+      const [history, pins] = await Promise.all([
+        discordApi.history(account.token, dm.channelId),
+        // Pins are extra context; the chat still imports without them.
+        discordApi.pins(account.token, dm.channelId).catch(() => []),
+      ]);
+      actions.importDiscordChat(accountId, dm, history, pins);
       onDone();
     } catch (err) {
       setImportError(err instanceof Error ? err.message : "Import failed.");

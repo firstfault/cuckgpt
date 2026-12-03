@@ -2,6 +2,7 @@
 
 import { Pencil, RotateCcw, Send, X } from "lucide-react";
 import type { ReplyOption, Usage } from "@/lib/schema";
+import { GifThumb } from "./link-previews";
 import { TrayStatus, type Tray } from "./tray";
 
 type Props = {
@@ -28,14 +29,19 @@ function TopPick() {
 }
 
 function Bubbles({ option }: { option: ReplyOption }) {
-  return option.bubbles.map((bubble, j) => (
-    <span
-      key={j}
-      className="max-w-[90%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-mine px-3.5 py-2 text-[15px] leading-snug text-mine-ink"
-    >
-      {bubble}
-    </span>
-  ));
+  return (
+    <>
+      {option.bubbles.map((bubble, j) => (
+        <span
+          key={j}
+          className="max-w-[90%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-mine px-3.5 py-2 text-[15px] leading-snug text-mine-ink"
+        >
+          {bubble}
+        </span>
+      ))}
+      {option.gif && <GifThumb gif={option.gif} />}
+    </>
+  );
 }
 
 export function SuggestionTray({ tray, skeletonCount, onUse, onEdit, onReroll, onDismiss }: Props) {

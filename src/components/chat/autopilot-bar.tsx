@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { PlaneTakeoff } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { AutopilotPhase, type AutopilotRun } from "./use-autopilot";
+import { GifThumb } from "./link-previews";
 
 type Props = {
   name: string;
@@ -44,7 +45,7 @@ export function AutopilotBar({ name, run, onSendNow, onSkip, onRetry, onStop, on
 
   const failed = run?.phase === AutopilotPhase.Failed;
   const preview =
-    run?.phase === AutopilotPhase.Scheduled || run?.phase === AutopilotPhase.Sending ? run.option.bubbles : null;
+    run?.phase === AutopilotPhase.Scheduled || run?.phase === AutopilotPhase.Sending ? run.option : null;
 
   return (
     <section aria-label="Autopilot" className="mx-auto w-full max-w-2xl px-4 pb-2">
@@ -92,7 +93,7 @@ export function AutopilotBar({ name, run, onSendNow, onSkip, onRetry, onStop, on
         </div>
         {preview && (
           <div className="flex flex-col items-end gap-1 pt-2">
-            {preview.map((bubble, i) => (
+            {preview.bubbles.map((bubble, i) => (
               <span
                 key={i}
                 className="max-w-[90%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-mine px-3 py-1.5 text-sm leading-snug text-mine-ink opacity-70"
@@ -100,6 +101,7 @@ export function AutopilotBar({ name, run, onSendNow, onSkip, onRetry, onStop, on
                 {bubble}
               </span>
             ))}
+            {preview.gif && <GifThumb gif={preview.gif} dimmed />}
           </div>
         )}
       </div>

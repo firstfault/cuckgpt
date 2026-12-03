@@ -23,6 +23,19 @@ export const LIMITS = {
   /** Length kept of the message a reply quotes. */
   replyPreview: 300,
   linksPerMessage: 4,
+  reactionsPerMessage: 20,
+  emoji: 64,
+  /** Discord's pin limit per channel. */
+  pins: 250,
+  /** Pinned messages shown to the model (newest first). */
+  promptPins: 50,
+  timeZone: 64,
+  /** GIFs offered to the model, most recently used first. */
+  gifLibrary: 15,
+  /** No GIF is offered while one of my last this-many texts had one. */
+  gifCooldownTexts: 12,
+  /** ...or while my last GIF is more recent than this. */
+  gifCooldownMinutes: 30,
   linkTitle: 200,
   linkDescription: 500,
   imagesPerMessage: 10,
@@ -125,8 +138,52 @@ export const LinkPreviewSchema = z.object({
   /** e.g. "YouTube", "Tenor", or the account a tweet is from. */
   site: z.string().max(LIMITS.linkTitle).optional(),
   image: ImageRefSchema.optional(),
+  /** A GIF (Tenor, Giphy...), which replies may send again. */
+  gif: z.boolean().optional(),
 });
 export type LinkPreview = z.infer<typeof LinkPreviewSchema>;
+
+export enum ChatEventKind {
+  Call = "call",
+  Pin = "pin",
+}
+
+/** A voice or video call; the caller is the message's `from`. */
+export const CallEventSchema = z.object({
+  kind: z.literal(ChatEventKind.Call),
+  /** Missing while the call is going on, or if its end was never seen. */
+  endedAt: z.number().optional(),
+  /** Who was in the call at some point. */
+  joined: z.array(Speaker),
+});
+export type CallEvent = z.infer<typeof CallEventSchema>;
+
+/** Someone (the message's `from`) pinned a message. */
+export const PinEventSchema = z.object({
+  kind: z.literal(ChatEventKind.Pin),
+  /** Discord id of the pinned message. */
+  messageId: z.string().optional(),
+});
+
+/** Something that happened in the chat that isn't a text. */
+export const ChatEventSchema = z.discriminatedUnion("kind", [CallEventSchema, PinEventSchema]);
+export type ChatEvent = z.infer<typeof ChatEventSchema>;
+
+export const ReactionSchema = z.object({
+  /** A unicode emoji, or `:name:` for a custom one. */
+  emoji: z.string().max(LIMITS.emoji),
+  by: z.array(Speaker),
+});
+export type Reaction = z.infer<typeof ReactionSchema>;
+
+/** A pinned message, kept even when it's older than the messages in the chat. */
+export const PinSchema = z.object({
+  externalId: z.string(),
+  from: Speaker,
+  text: z.string().max(LIMITS.replyPreview),
+  at: z.number(),
+});
+export type Pin = z.infer<typeof PinSchema>;
 
 export const MessageSchema = z.object({
   id: z.string(),
@@ -141,6 +198,10 @@ export const MessageSchema = z.object({
   replyTo: ReplyRefSchema.optional(),
   /** Text and images came from someone else's message, forwarded into this chat. */
   forwarded: z.boolean().optional(),
+  edited: z.boolean().optional(),
+  reactions: z.array(ReactionSchema).max(LIMITS.reactionsPerMessage).default([]),
+  /** Set on a call, pin etc. instead of a text; `text`/`images` are then empty. */
+  event: ChatEventSchema.optional(),
 });
 export type Message = z.infer<typeof MessageSchema>;
 
@@ -176,10 +237,26 @@ export const ChatSchema = z.object({
   unread: z.number().int().min(0).default(0),
   /** Live chats only: reply automatically with the best option. */
   autopilot: z.boolean().default(false),
+  /** Pinned messages, newest pin first. */
+  pins: z.array(PinSchema).max(LIMITS.pins).default([]),
 });
 export type Chat = z.infer<typeof ChatSchema>;
 
 /* ---------- /api/reply contract ---------- */
+
+const GifRequestSchema = z.object({
+  id: z.string().max(8),
+  url: z.url(),
+  description: z.string().max(LIMITS.linkTitle),
+  from: Speaker,
+  at: z.number(),
+  uses: z.number().int().min(1),
+  previewSrc: z.string().optional(),
+});
+
+/** A GIF attached to a reply option; it's sent as its link, after the option's texts. */
+export const GifPickSchema = GifRequestSchema.pick({ url: true, description: true, previewSrc: true });
+export type GifPick = z.infer<typeof GifPickSchema>;
 
 export const ReplyRequestSchema = z.object({
   settings: SettingsSchema,
@@ -188,7 +265,17 @@ export const ReplyRequestSchema = z.object({
     notes: z.string().max(LIMITS.notes),
     messages: z
       .array(
-        MessageSchema.pick({ from: true, text: true, forwarded: true }).extend({
+        MessageSchema.pick({ from: true, text: true, at: true, forwarded: true, edited: true }).extend({
+          reactions: z.array(ReactionSchema).max(LIMITS.reactionsPerMessage).default([]),
+          event: z
+            .discriminatedUnion("kind", [
+              CallEventSchema,
+              PinEventSchema.pick({ kind: true }).extend({
+                /** The pinned message, when it's known. */
+                message: PinSchema.pick({ from: true, text: true }).optional(),
+              }),
+            ])
+            .optional(),
           replyTo: ReplyRefSchema.pick({ from: true, text: true }).optional(),
           links: z
             .array(
@@ -205,14 +292,23 @@ export const ReplyRequestSchema = z.object({
         }),
       )
       .max(LIMITS.messages),
+    pins: z.array(PinSchema.pick({ from: true, text: true, at: true })).max(LIMITS.promptPins).default([]),
   }),
+  /** GIFs a reply may re-send (empty while the cooldown is on). */
+  gifs: z.array(GifRequestSchema).max(LIMITS.gifLibrary).default([]),
+  /** IANA zone the times are shown in, e.g. "Europe/London". */
+  timeZone: z.string().max(LIMITS.timeZone).default("UTC"),
   steer: z.string().max(LIMITS.steer).default(""),
 });
 export type ReplyRequest = z.input<typeof ReplyRequestSchema>;
 
-export const ReplyOptionSchema = z.object({
-  bubbles: z.array(z.string().min(1)).min(1),
-});
+export const ReplyOptionSchema = z
+  .object({
+    /** Empty only when the reply is just a GIF. */
+    bubbles: z.array(z.string().min(1)),
+    gif: GifPickSchema.optional(),
+  })
+  .refine((o) => o.bubbles.length > 0 || o.gif !== undefined, { message: "Empty reply option" });
 export type ReplyOption = z.infer<typeof ReplyOptionSchema>;
 
 export const UsageSchema = z.object({

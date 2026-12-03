@@ -6,6 +6,7 @@ import { Wordmark } from "@/components/chair-mark";
 import { Avatar } from "@/components/ui/avatar";
 import { cn } from "@/lib/cn";
 import { GatewayStatus } from "@/lib/discord-gateway";
+import { eventLabel } from "./chat-event";
 import type { LiveStatus } from "./use-discord-live";
 import { ChatSourceKind, type Chat } from "@/lib/schema";
 
@@ -34,6 +35,7 @@ type Props = {
 function preview(chat: Chat): string {
   const last = chat.messages.at(-1);
   if (!last) return "No messages yet";
+  if (last.event) return eventLabel({ ...last, event: last.event }, chat.name.trim() || "Her");
   const body = last.text || (last.images.length > 1 ? `${last.images.length} photos` : "Photo");
   return last.from === "me" ? `You: ${body}` : body;
 }

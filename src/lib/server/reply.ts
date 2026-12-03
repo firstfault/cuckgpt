@@ -2,7 +2,7 @@ import "server-only";
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { MODELS } from "@/lib/models";
-import type { ReplyRequestSchema, ReplyResponse } from "@/lib/schema";
+import type { GifPick, ReplyRequestSchema, ReplyResponse } from "@/lib/schema";
 import { getAnthropic } from "./anthropic";
 import { structuredOutputSchema } from "./output-schema";
 import { buildMessages, buildSystem } from "./prompt";
@@ -11,7 +11,7 @@ type ReplyRequest = z.infer<typeof ReplyRequestSchema>;
 
 // `best` comes after `replies` so the model writes every option before choosing.
 const ModelOutputSchema = z.object({
-  replies: z.array(z.object({ bubbles: z.array(z.string()) })),
+  replies: z.array(z.object({ bubbles: z.array(z.string()), gif: z.string().nullable() })),
   best: z.number().int(),
 });
 
@@ -127,16 +127,23 @@ export async function generateReplies(req: ReplyRequest): Promise<ReplyResponse>
     throw new ReplyError(ReplyFailure.Malformed, "Got a garbled answer back. Try again.");
   }
 
+  // Only GIFs that were offered can be sent; an unknown id is dropped.
+  const gifs = new Map(req.gifs.map((g) => [g.id, g]));
+  const pickGif = (id: string | null): GifPick | undefined => {
+    const gif = id ? gifs.get(id.trim().toLowerCase()) : undefined;
+    return gif && { url: gif.url, description: gif.description, previewSrc: gif.previewSrc };
+  };
+
   const kept = parsed.data.replies
-    .map((r, index) => ({ index, bubbles: r.bubbles.map((b) => b.trim()).filter(Boolean) }))
-    .filter((r) => r.bubbles.length > 0)
+    .map((r, index) => ({ index, bubbles: r.bubbles.map((b) => b.trim()).filter(Boolean), gif: pickGif(r.gif) }))
+    .filter((r) => r.bubbles.length > 0 || r.gif)
     .slice(0, variants);
 
   if (!kept.length) {
     throw new ReplyError(ReplyFailure.Malformed, "Came back empty. Try again.");
   }
 
-  const options = kept.map(({ bubbles }) => ({ bubbles }));
+  const options = kept.map(({ bubbles, gif }) => ({ bubbles, ...(gif ? { gif } : {}) }));
   const bestIndex = Math.max(0, kept.findIndex((r) => r.index === parsed.data.best));
 
   const u = usage;

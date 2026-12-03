@@ -15,7 +15,7 @@ import { SuggestionTray } from "./suggestion-tray";
 import { IDLE_TRAY, TrayStatus, type Tray } from "./tray";
 import { useAutopilot } from "./use-autopilot";
 import { OFFLINE } from "./use-discord-live";
-import { textMessages, useDiscordChat, type OutgoingMessage } from "./use-discord-chat";
+import { optionMessages, optionText, useDiscordChat, type OutgoingMessage } from "./use-discord-chat";
 
 /** Wait for her to finish a burst of texts before auto-cooking. */
 const AUTO_COOK_DEBOUNCE_MS = 1500;
@@ -185,12 +185,12 @@ export function ChatApp() {
     setTray(IDLE_TRAY);
     setSteer("");
     if (isDiscord) {
-      await sendLive(chat, textMessages(option.bubbles), true);
+      await sendLive(chat, optionMessages(option), true);
       return;
     }
-    for (const bubble of option.bubbles) actions.addMessage(chat.id, "me", bubble);
+    for (const message of optionMessages(option)) actions.addMessage(chat.id, "me", message.text);
     try {
-      await navigator.clipboard.writeText(option.bubbles.join("\n"));
+      await navigator.clipboard.writeText(optionText(option));
       setToast("Copied. Paste it in your real chat.");
     } catch {
       setToast("Added to the chat. Copying failed, so grab it manually.");
@@ -199,7 +199,7 @@ export function ChatApp() {
 
   function editOption(option: ReplyOption) {
     setTray(IDLE_TRAY);
-    setDraft(chat.id, option.bubbles.join("\n"));
+    setDraft(chat.id, optionText(option));
   }
 
   async function syncActive() {

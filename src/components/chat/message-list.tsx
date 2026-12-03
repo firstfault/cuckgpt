@@ -1,11 +1,12 @@
 "use client";
 
 import { Fragment, useEffect, useMemo, useRef } from "react";
-import { CornerUpLeft, Forward, X } from "lucide-react";
+import { CornerUpLeft, Forward, Pin, X } from "lucide-react";
 import { ChairMark } from "@/components/chair-mark";
 import { cn } from "@/lib/cn";
 import { actions } from "@/lib/store";
 import type { Chat, ReplyRef } from "@/lib/schema";
+import { ChatEventRow, Reactions, anchorId, scrollToMessage } from "./chat-event";
 import { LinkPreviews, Linkified } from "./link-previews";
 import { MessageImages } from "./message-images";
 import type { OutgoingMessage } from "./use-discord-chat";
@@ -35,10 +36,6 @@ type Props = {
   typing?: boolean;
 };
 
-function anchorId(externalId: string): string {
-  return `dm-${externalId}`;
-}
-
 /** The quoted message a reply answers; jumps to it when it's still in the chat. */
 function ReplyQuote({ reply, name, inChat }: { reply: ReplyRef; name: string; inChat: boolean }) {
   const who = reply.from === "me" ? "You" : reply.from === "them" ? name : null;
@@ -47,7 +44,7 @@ function ReplyQuote({ reply, name, inChat }: { reply: ReplyRef; name: string; in
     <button
       type="button"
       disabled={!inChat}
-      onClick={() => document.getElementById(anchorId(reply.externalId))?.scrollIntoView({ block: "center" })}
+      onClick={() => scrollToMessage(reply.externalId)}
       aria-label={inChat ? `${label}. Jump to that message` : label}
       className="flex max-w-full items-center gap-1.5 rounded-lg border-l-2 border-line py-0.5 pl-2 pr-1 text-left text-xs text-muted enabled:hover:text-ink disabled:cursor-default"
     >
@@ -72,6 +69,7 @@ export function MessageList({ chat, pending = [], onStopSending, typing = false 
     () => new Set(chat.messages.flatMap((m) => (m.externalId ? [m.externalId] : []))),
     [chat.messages],
   );
+  const pinnedIds = useMemo(() => new Set(chat.pins.map((p) => p.externalId)), [chat.pins]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: "end" });
@@ -98,14 +96,26 @@ export function MessageList({ chat, pending = [], onStopSending, typing = false 
         const mine = m.from === "me";
         const prev = chat.messages[i - 1];
         const newDay = !prev || dayKey(prev.at) !== dayKey(m.at);
-        const newRun = !newDay && prev.from !== m.from;
+        const newRun = !newDay && (prev.from !== m.from || Boolean(prev.event));
+        const dayLine = newDay && (
+          <li className={cn("py-2 text-center text-xs font-medium text-muted", i > 0 && "mt-3")}>
+            {dayLabel(m.at)}
+          </li>
+        );
+        if (m.event) {
+          return (
+            <Fragment key={m.id}>
+              {dayLine}
+              <li id={m.externalId ? anchorId(m.externalId) : undefined} className="my-2">
+                <ChatEventRow chat={chat} m={{ ...m, event: m.event }} name={name} time={timeFormat.format(m.at)} />
+              </li>
+            </Fragment>
+          );
+        }
+        const pinned = m.externalId !== undefined && pinnedIds.has(m.externalId);
         return (
           <Fragment key={m.id}>
-            {newDay && (
-              <li className={cn("py-2 text-center text-xs font-medium text-muted", i > 0 && "mt-3")}>
-                {dayLabel(m.at)}
-              </li>
-            )}
+            {dayLine}
             <li
               id={m.externalId ? anchorId(m.externalId) : undefined}
               title={timeFormat.format(m.at)}
@@ -113,6 +123,12 @@ export function MessageList({ chat, pending = [], onStopSending, typing = false 
             >
               <div className={cn("flex max-w-[78%] flex-col gap-1", mine ? "items-end" : "items-start")}>
                 <span className="sr-only">{mine ? "You:" : `${name}:`}</span>
+                {pinned && (
+                  <span className="flex items-center gap-1 text-xs text-muted">
+                    <Pin className="size-3" aria-hidden />
+                    Pinned
+                  </span>
+                )}
                 {m.forwarded && (
                   <span className="flex items-center gap-1 text-xs italic text-muted">
                     <Forward className="size-3" aria-hidden />
@@ -131,9 +147,11 @@ export function MessageList({ chat, pending = [], onStopSending, typing = false 
                     )}
                   >
                     <Linkified text={m.text} />
+                    {m.edited && <span className="ml-1.5 align-baseline text-[11px] opacity-70">(edited)</span>}
                   </p>
                 )}
                 {m.links.length > 0 && <LinkPreviews links={m.links} />}
+                {m.reactions.length > 0 && <Reactions reactions={m.reactions} name={name} />}
               </div>
               {!m.externalId && (
                 <button

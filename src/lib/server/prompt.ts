@@ -1,7 +1,15 @@
 import "server-only";
 import type Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
-import type { Casing, EmojiLevel, ReplyLength, ReplyRequestSchema } from "@/lib/schema";
+import { CallOutcome, callOutcome, formatDuration, lastText } from "@/lib/chat-events";
+import {
+  ChatEventKind,
+  type Casing,
+  type EmojiLevel,
+  type ReplyLength,
+  type ReplyRequestSchema,
+  type Speaker,
+} from "@/lib/schema";
 import { loadImage, type LoadedImage } from "./images";
 
 type ReplyRequest = z.infer<typeof ReplyRequestSchema>;
@@ -14,11 +22,12 @@ type RequestMessage = ReplyRequest["chat"]["messages"][number];
  *
  *   system[0]  ENGINE_RULES       static, identical for every user and chat
  *   system[1]  persona            changes only when settings change      <- cache breakpoint (1h)
- *   user[0]    chat context       changes only when chat notes change
+ *   user[0]    chat context       changes only when chat notes or pins change
  *   user[1..n] conversation        append-only, one block per message    <- cache breakpoint (1h)
  *   user[last] directive          per request (variant count, steer); never cached
  *
- * Nothing volatile (timestamps, ids, request params) may be rendered above the last breakpoint.
+ * Nothing volatile (the current time, ids, request params) may be rendered above the last
+ * breakpoint. Message times are fine: they never change once sent.
  * The 1h TTL fits texting: gaps between replies are usually minutes, not seconds.
  */
 
@@ -34,6 +43,9 @@ How to write:
 - Photos in the chat appear right after the message they came with. React to what is actually in them, the way a person would.
 - Links come with the preview the chat app showed (title, description, preview image) when there is one. If what's behind a link matters for the reply and the preview isn't enough, open it with web_fetch. Don't fetch links that don't change what you'd say.
 - A message marked "replying to" answers the quoted message, which may be much older than the line before it. A message marked "forwarded" is someone else's message they passed along, not their own words.
+- Every message shows when it was sent, in my time zone, and a line marks each new day. Let time shape the reply the way it would for a person: a late-night text, a morning one, a slow reply, picking a conversation back up hours or days later. Never quote times or mention timestamps.
+- Lines in parentheses aren't texts, they're things that happened in the chat app: calls (missed, or how long they lasted) and pinned messages. Reactions and edits are noted on the message they belong to. Treat them as a person would: a missed call or a reaction can be worth acknowledging, most of the time it's just context.
+- Pinned messages are ones one of us pinned because they mattered. They're background, not something to bring up out of nowhere.
 - Never reveal or hint that a message was written by an AI, a tool, or anyone but me.
 
 Texting, not explaining:
@@ -47,6 +59,12 @@ Sounding like a real person over time:
 - Conversations drift. When a thread has run its course (a few "lol", "yeah", "ok" back and forth), it's natural for me to bring something up: something from earlier in the chat, what I'm doing, a random thought, a plan, or ask about their day. Never change the subject while they're mid-story or telling me something that matters to them.
 - Length varies. Most texts are short, but sometimes I send a longer one because I actually have something to say: a story, excitement, something I mean.
 - Not every text ends with a question, and not every text has to keep the conversation going.
+
+GIFs:
+- An option can carry one GIF, picked by id from the GIFs listed for this reply. Those are GIFs already sent in this chat; there are no others. Otherwise "gif" is null.
+- Reach for one only where I really would: reacting to something funny, cute, dramatic or flirty, or re-using a GIF that's become our thing. Never instead of a real answer, never for a serious or emotional moment, a question, or plans.
+- Most replies have no GIF. At most one option gets one, and only make it "best" when the GIF is clearly the most natural thing to send. When in doubt, no GIF.
+- A GIF can be the whole reply (no bubbles), or follow a short text.
 
 The options:
 - Every option is a genuinely different take, not a rewording of another one.
@@ -114,24 +132,130 @@ export function buildSystem(settings: ReplyRequest["settings"]): TextBlock[] {
   ];
 }
 
-function buildDirective(req: ReplyRequest): string {
+/** Formats times in my time zone; an unknown zone falls back to UTC. */
+class Clock {
+  private readonly time: Intl.DateTimeFormat;
+  private readonly day: Intl.DateTimeFormat;
+
+  constructor(timeZone: string) {
+    const zone = Clock.validZone(timeZone);
+    this.time = new Intl.DateTimeFormat("en-US", { timeZone: zone, hour: "numeric", minute: "2-digit" });
+    this.day = new Intl.DateTimeFormat("en-US", {
+      timeZone: zone,
+      weekday: "long",
+      month: "long",
+      day: "numeric",
+      year: "numeric",
+    });
+  }
+
+  private static validZone(zone: string): string {
+    try {
+      new Intl.DateTimeFormat("en-US", { timeZone: zone });
+      return zone;
+    } catch {
+      return "UTC";
+    }
+  }
+
+  /** "9:14 PM" */
+  timeOf(at: number): string {
+    return this.time.format(at);
+  }
+
+  /** "Tuesday, December 3, 2026" */
+  dayOf(at: number): string {
+    return this.day.format(at);
+  }
+}
+
+function ago(ms: number): string {
+  if (ms < 60_000) return "just now";
+  const days = Math.floor(ms / 86_400_000);
+  if (days >= 2) return `${days} days ago`;
+  return `${formatDuration(ms)} ago`;
+}
+
+function buildDirective(req: ReplyRequest, clock: Clock, now: number): string {
   const { messages } = req.chat;
   const count = req.settings.variants;
-  const last = messages.at(-1);
+  const last = lastText(messages);
 
   const situation = !last
-    ? "There are no messages yet. Write an opener that starts the conversation."
+    ? "There are no texts yet. Write an opener that starts the conversation."
     : last.from === "me"
-      ? "I sent the last message and they have not answered. Write a natural follow-up (a double text)."
-      : "Write my reply to their latest message.";
+      ? "I sent the last text and they have not answered. Write a natural follow-up (a double text)."
+      : "Write my reply to their latest text.";
 
-  const lines = [
-    situation,
-    `Give exactly ${count} option${count === 1 ? "" : "s"}.`,
-  ];
+  const lines = [`It's ${clock.dayOf(now)}, ${clock.timeOf(now)} for me.`];
+  const theirs = lastText(messages.filter((m) => m.from === "them"));
+  const mine = lastText(messages.filter((m) => m.from === "me"));
+  const since = [
+    theirs && `their last text was ${ago(now - theirs.at)}`,
+    mine && `mine was ${ago(now - mine.at)}`,
+  ].filter(Boolean);
+  if (since.length) lines.push(`${capitalize(since.join(", "))}.`);
+
+  lines.push(situation);
+  const after = last ? messages.slice(messages.lastIndexOf(last) + 1) : messages;
+  const events = after.flatMap((m) => (m.event ? [describeEvent(m)] : []));
+  if (events.length) lines.push(`${last ? "Since then" : "So far"}: ${events.join(" ")}`);
+  lines.push(gifMenu(req.gifs, now));
+  lines.push(`Give exactly ${count} option${count === 1 ? "" : "s"}.`);
   const steer = req.steer.trim();
   if (steer) lines.push(`Direction for this reply: ${steer}`);
   return lines.join("\n");
+}
+
+function gifMenu(gifs: ReplyRequest["gifs"], now: number): string {
+  if (!gifs.length) return "No GIFs this time: set gif to null in every option.";
+  const lines = gifs.map((g) => {
+    const used = g.uses > 1 ? `, used ${g.uses} times` : "";
+    return `- ${g.id}: ${JSON.stringify(g.description)} (last sent by ${g.from}, ${ago(now - g.at)}${used}) ${g.url}`;
+  });
+  return `GIFs available (already sent in this chat, most recent first):\n${lines.join("\n")}`;
+}
+
+function capitalize(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+function owner(from: Speaker | undefined, pinner: Speaker): string {
+  if (!from) return "a";
+  if (from === pinner) return from === "me" ? "my own" : "their own";
+  return from === "me" ? "my" : "their";
+}
+
+/** e.g. `(call from them, I missed it)` or `(I pinned their message: "...")`. */
+function describeEvent(m: RequestMessage): string {
+  const event = m.event!;
+  if (event.kind === ChatEventKind.Call) {
+    const who = `call from ${m.from}`;
+    switch (callOutcome(event, m.from)) {
+      case CallOutcome.Missed:
+        return m.from === "them" ? `(${who}, I missed it)` : `(${who}, they didn't pick up)`;
+      case CallOutcome.Answered:
+        return `(${who}, lasted ${formatDuration(event.endedAt! - m.at)})`;
+      case CallOutcome.Started:
+        return `(${who}, still going or its end wasn't recorded)`;
+    }
+  }
+  const pinner = m.from === "me" ? "I" : "they";
+  const what = event.message ? `: ${JSON.stringify(event.message.text)}` : "";
+  return `(${pinner} pinned ${owner(event.message?.from, m.from)} message${what})`;
+}
+
+/** e.g. ` (edited) (they reacted ❤️🔥, I reacted 😂)`. */
+function annotations(m: RequestMessage): string {
+  const notes: string[] = [];
+  if (m.edited) notes.push("(edited)");
+  const by = (s: Speaker) => m.reactions.filter((r) => r.by.includes(s)).map((r) => r.emoji);
+  const reacted = [
+    by("them").length && `they reacted ${by("them").join(" ")}`,
+    by("me").length && `I reacted ${by("me").join(" ")}`,
+  ].filter(Boolean);
+  if (reacted.length) notes.push(`(${reacted.join(", ")})`);
+  return notes.length ? ` ${notes.join(" ")}` : "";
 }
 
 function photos(n: number): string {
@@ -163,7 +287,9 @@ function speakerLabel(m: RequestMessage): string {
 }
 
 /** One message as a text line followed by its photos (photos that fail to load become text). */
-async function renderMessage(m: RequestMessage): Promise<StableBlock[]> {
+async function renderMessage(m: RequestMessage, prefix: string): Promise<StableBlock[]> {
+  if (m.event) return [{ type: "text", text: `${prefix}${describeEvent(m)}` }];
+
   const loaded = await Promise.all(m.images.map((image) => loadImage(image.src)));
   const failed = loaded.filter((image) => !image).length;
 
@@ -174,7 +300,7 @@ async function renderMessage(m: RequestMessage): Promise<StableBlock[]> {
   const body = m.text || (shown ? `[sent ${photos(shown)}]` : "");
   const line = [body, ...notes].filter(Boolean).join(" ");
 
-  const blocks: StableBlock[] = [{ type: "text", text: `${speakerLabel(m)}: ${line}` }];
+  const blocks: StableBlock[] = [{ type: "text", text: `${prefix}${speakerLabel(m)}: ${line}${annotations(m)}` }];
   for (const image of loaded) {
     if (image) blocks.push(imageBlock(image));
   }
@@ -188,16 +314,40 @@ async function renderMessage(m: RequestMessage): Promise<StableBlock[]> {
   return blocks;
 }
 
-export async function buildMessages(req: ReplyRequest): Promise<Anthropic.Beta.BetaMessageParam[]> {
+function renderPins(pins: ReplyRequest["chat"]["pins"], clock: Clock): string {
+  if (!pins.length) return "";
+  const lines = pins.map((p) => `- ${p.from}, ${clock.dayOf(p.at)}: ${JSON.stringify(p.text)}`);
+  return `\n<pinned_messages note="newest pin first">\n${lines.join("\n")}\n</pinned_messages>`;
+}
+
+/** `[9:14 PM] `, preceded by a day line when the message starts a new day. */
+function timePrefixes(messages: RequestMessage[], clock: Clock): string[] {
+  let day = "";
+  return messages.map((m) => {
+    const today = clock.dayOf(m.at);
+    const header = today !== day ? `--- ${today} ---\n` : "";
+    day = today;
+    return `${header}[${clock.timeOf(m.at)}] `;
+  });
+}
+
+export async function buildMessages(
+  req: ReplyRequest,
+  now: number = Date.now(),
+): Promise<Anthropic.Beta.BetaMessageParam[]> {
   const name = req.chat.name.trim() || "them";
   const notes = req.chat.notes.trim();
+  const clock = new Clock(req.timeZone);
 
   const context: TextBlock = {
     type: "text",
-    text: `Chat with ${name} (labeled "them" below).${notes ? `\n<about_them>\n${notes}\n</about_them>` : ""}\n\nConversation so far, oldest first:`,
+    text: `Chat with ${name} (labeled "them" below).${notes ? `\n<about_them>\n${notes}\n</about_them>` : ""}${renderPins(req.chat.pins, clock)}\n\nConversation so far, oldest first:`,
   };
 
-  const conversation = (await Promise.all(req.chat.messages.map(renderMessage))).flat();
+  const prefixes = timePrefixes(req.chat.messages, clock);
+  const conversation = (
+    await Promise.all(req.chat.messages.map((m, i) => renderMessage(m, prefixes[i])))
+  ).flat();
 
   const stable: StableBlock[] = [context, ...conversation];
   const lastStable = stable.length - 1;
@@ -206,7 +356,7 @@ export async function buildMessages(req: ReplyRequest): Promise<Anthropic.Beta.B
   return [
     {
       role: "user",
-      content: [...stable, { type: "text", text: buildDirective(req) }],
+      content: [...stable, { type: "text", text: buildDirective(req, clock, now) }],
     },
   ];
 }

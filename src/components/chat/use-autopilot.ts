@@ -3,8 +3,9 @@
 import { useEffect, useRef, useState } from "react";
 import { requestReplies } from "@/lib/generate";
 import { delayRange, type Chat, type ReplyOption } from "@/lib/schema";
+import { lastTurn } from "@/lib/chat-events";
 import { actions, readState } from "@/lib/store";
-import { textMessages, type OutgoingMessage, type SendResult } from "./use-discord-chat";
+import { optionMessages, type OutgoingMessage, type SendResult } from "./use-discord-chat";
 
 /**
  * Autopilot: when she texts in a chat with autopilot on, wait for her to finish,
@@ -173,7 +174,7 @@ export function useAutopilot({ send, notify }: Options) {
 
     setRun(chatId, { phase: AutopilotPhase.Sending, option });
     sendLog.current.set(chatId, [...recentSends(chatId), Date.now()]);
-    const result = await deps.current.send(chat, textMessages(option.bubbles));
+    const result = await deps.current.send(chat, optionMessages(option));
     setRun(chatId, null);
 
     if (result.stopped) {
@@ -229,7 +230,8 @@ export function useAutopilot({ send, notify }: Options) {
     enable(chatId: string) {
       actions.setAutopilot(chatId, true);
       // If she's already waiting on a reply, answer it.
-      if (findChat(chatId)?.messages.at(-1)?.from === "them") waitForHer(chatId, settleMs());
+      const chat = findChat(chatId);
+      if (chat && lastTurn(chat.messages)?.from === "them") waitForHer(chatId, settleMs());
     },
 
     disable(chatId: string) {

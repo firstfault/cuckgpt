@@ -4,13 +4,14 @@ import {
   DiscordDmListSchema,
   DiscordHistorySchema,
   DiscordMeSchema,
+  DiscordPinsSchema,
   SendMessageRequestSchema,
   SentMessageSchema,
   type DiscordDm,
   type DiscordProfile,
   type ImportedMessage,
 } from "./discord";
-import { ErrorResponseSchema } from "./schema";
+import { ErrorResponseSchema, type Pin } from "./schema";
 
 type CallInit = { signal?: AbortSignal; body?: unknown };
 
@@ -46,6 +47,10 @@ export const discordApi = {
   async history(token: string, channelId: string, after?: string): Promise<ImportedMessage[]> {
     const query = after ? `?${new URLSearchParams({ after })}` : "";
     return (await call(`${dmPath(channelId)}/messages${query}`, token, DiscordHistorySchema)).messages;
+  },
+
+  async pins(token: string, channelId: string): Promise<Pin[]> {
+    return (await call(`${dmPath(channelId)}/pins`, token, DiscordPinsSchema)).pins;
   },
 
   async send(

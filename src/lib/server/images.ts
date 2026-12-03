@@ -45,7 +45,48 @@ function allowedRemote(src: string): URL | null {
   }
 }
 
-/** Returns null when the image can't be used (bad source, expired link, too big, wrong type). */
+/** Width asked of Discord's media proxy when an attachment is too big to send as is. */
+const PROXY_WIDTH = "640";
+const TOO_BIG = Symbol("too big");
+
+/**
+ * Discord's media proxy serves resized WebP copies of attachments (what its own app shows),
+ * keeping the link's signature. Used for big images such as long GIFs.
+ */
+function smallerCopy(url: URL): URL | null {
+  const attachment = /^\/(ephemeral-)?attachments\//.test(url.pathname);
+  if (!attachment || (url.hostname !== "cdn.discordapp.com" && url.hostname !== "media.discordapp.net")) return null;
+  const copy = new URL(url);
+  copy.hostname = "media.discordapp.net";
+  copy.searchParams.set("format", "webp");
+  copy.searchParams.set("width", PROXY_WIDTH);
+  return copy;
+}
+
+async function fetchImage(url: URL): Promise<LoadedImage | typeof TOO_BIG | null> {
+  try {
+    const res = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    const type = res.headers.get("content-type");
+    if (!res.ok || !isVisionMediaType(type)) return null;
+    if (Number(res.headers.get("content-length") ?? 0) > MAX_IMAGE_BYTES) {
+      await res.body?.cancel();
+      return TOO_BIG;
+    }
+
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (bytes.byteLength === 0) return null;
+    if (bytes.byteLength > MAX_IMAGE_BYTES) return TOO_BIG;
+    const mediaType = type.split(";")[0].trim() as VisionMediaType;
+    return { mediaType, base64: Buffer.from(bytes).toString("base64"), bytes };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Returns null when the image can't be used (bad source, expired link, wrong type, or too big
+ * with no smaller copy). Animated GIFs are sent as is; the model reads their first frame.
+ */
 export async function loadImage(src: string): Promise<LoadedImage | null> {
   if (src.startsWith("data:")) return parseImageDataUrl(src);
 
@@ -54,17 +95,10 @@ export async function loadImage(src: string): Promise<LoadedImage | null> {
   const cached = cache.get(src);
   if (cached) return remember(src, cached);
 
-  try {
-    const res = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-    const type = res.headers.get("content-type");
-    const declared = Number(res.headers.get("content-length") ?? 0);
-    if (!res.ok || !isVisionMediaType(type) || declared > MAX_IMAGE_BYTES) return null;
-
-    const bytes = new Uint8Array(await res.arrayBuffer());
-    if (bytes.byteLength === 0 || bytes.byteLength > MAX_IMAGE_BYTES) return null;
-    const mediaType = type.split(";")[0].trim() as VisionMediaType;
-    return remember(src, { mediaType, base64: Buffer.from(bytes).toString("base64"), bytes });
-  } catch {
-    return null;
+  let image = await fetchImage(url);
+  if (image === TOO_BIG) {
+    const copy = smallerCopy(url);
+    image = copy ? await fetchImage(copy) : null;
   }
+  return image && image !== TOO_BIG ? remember(src, image) : null;
 }

@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { RawMessage } from "@/lib/discord";
-import { DiscordGateway, GatewayStatus, type MessagePatch } from "@/lib/discord-gateway";
+import { DiscordGateway, GatewayStatus, type MessagePatch, type ReactionEvent } from "@/lib/discord-gateway";
 
 const LOCK_PREFIX = "cuckgpt:discord-gateway";
 
@@ -16,6 +16,8 @@ export type LiveHandlers = {
   onMessageUpdate: (accountId: string, patch: MessagePatch) => void;
   onMessageDelete: (accountId: string, channelId: string, messageId: string) => void;
   onTypingStart: (accountId: string, channelId: string, userId: string) => void;
+  onReaction: (accountId: string, event: ReactionEvent) => void;
+  onPinsUpdate: (accountId: string, channelId: string) => void;
 };
 
 export type LiveStatus = { status: GatewayStatus; detail: string | null };
@@ -76,6 +78,8 @@ function connect(
         onMessageUpdate: (p) => h().onMessageUpdate(account.id, p),
         onMessageDelete: (c, id) => h().onMessageDelete(account.id, c, id),
         onTypingStart: (c, u) => h().onTypingStart(account.id, c, u),
+        onReaction: (e) => h().onReaction(account.id, e),
+        onPinsUpdate: (c) => h().onPinsUpdate(account.id, c),
       });
       gateway.start();
       abort.signal.addEventListener(

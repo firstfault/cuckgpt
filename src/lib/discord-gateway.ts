@@ -1,8 +1,11 @@
 import { z } from "zod";
 import {
   RawAttachmentSchema,
+  RawCallSchema,
   RawEmbedSchema,
+  RawEmojiSchema,
   RawMessageSchema,
+  RawPollSchema,
   RawStickerSchema,
   type RawMessage,
 } from "./discord";
@@ -76,11 +79,38 @@ const MessageUpdateData = z.object({
   attachments: z.array(RawAttachmentSchema).optional(),
   sticker_items: z.array(RawStickerSchema).optional(),
   embeds: z.array(RawEmbedSchema).optional(),
+  poll: RawPollSchema.nullish(),
+  /** Sent when a call ends, with everyone who joined. */
+  call: RawCallSchema.nullish(),
+  edited_timestamp: z.string().nullish(),
 });
 const MessageDeleteData = z.object({ id: z.string(), channel_id: z.string() });
 const TypingStartData = z.object({ channel_id: z.string(), user_id: z.string() });
+const ReactionData = z.object({
+  channel_id: z.string(),
+  message_id: z.string(),
+  user_id: z.string().optional(),
+  emoji: RawEmojiSchema.optional(),
+});
+const PinsUpdateData = z.object({ channel_id: z.string() });
 
 export type MessagePatch = z.infer<typeof MessageUpdateData>;
+
+export enum ReactionEventKind {
+  Add = "add",
+  Remove = "remove",
+  RemoveAll = "remove_all",
+  RemoveEmoji = "remove_emoji",
+}
+
+const REACTION_EVENTS = new Map<string, ReactionEventKind>([
+  ["MESSAGE_REACTION_ADD", ReactionEventKind.Add],
+  ["MESSAGE_REACTION_REMOVE", ReactionEventKind.Remove],
+  ["MESSAGE_REACTION_REMOVE_ALL", ReactionEventKind.RemoveAll],
+  ["MESSAGE_REACTION_REMOVE_EMOJI", ReactionEventKind.RemoveEmoji],
+]);
+
+export type ReactionEvent = { kind: ReactionEventKind } & z.infer<typeof ReactionData>;
 
 export type GatewayHandlers = {
   /** `detail` explains the last disconnect while reconnecting or after a fatal close. */
@@ -91,6 +121,9 @@ export type GatewayHandlers = {
   onMessageUpdate: (patch: MessagePatch) => void;
   onMessageDelete: (channelId: string, messageId: string) => void;
   onTypingStart: (channelId: string, userId: string) => void;
+  onReaction: (event: ReactionEvent) => void;
+  /** A message in the channel was pinned or unpinned. */
+  onPinsUpdate: (channelId: string) => void;
 };
 
 export class DiscordGateway {
@@ -236,6 +269,16 @@ export class DiscordGateway {
         if (typing.success) this.handlers.onTypingStart(typing.data.channel_id, typing.data.user_id);
         return;
       }
+      case "CHANNEL_PINS_UPDATE": {
+        const pins = PinsUpdateData.safeParse(d);
+        if (pins.success) this.handlers.onPinsUpdate(pins.data.channel_id);
+        return;
+      }
+    }
+    const reactionKind = REACTION_EVENTS.get(type);
+    if (reactionKind) {
+      const reaction = ReactionData.safeParse(d);
+      if (reaction.success) this.handlers.onReaction({ kind: reactionKind, ...reaction.data });
     }
   }
 

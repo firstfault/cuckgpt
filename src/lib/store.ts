@@ -2,16 +2,24 @@
 
 import { useSyncExternalStore } from "react";
 import { z } from "zod";
-import { DiscordProfileSchema, type DiscordDm, type ImportedMessage } from "./discord";
+import {
+  DiscordProfileSchema,
+  applyReactionChange,
+  type DiscordDm,
+  type ImportedMessage,
+  type ReactionChange,
+} from "./discord";
 import {
   ChatSchema,
   ChatSourceKind,
   LIMITS,
   SettingsSchema,
+  type CallEvent,
   type Chat,
   type ImageRef,
   type LinkPreview,
   type Message,
+  type Pin,
   type Settings,
   type Speaker,
 } from "./schema";
@@ -52,6 +60,7 @@ function createChat(): Chat {
     source: { kind: ChatSourceKind.Manual },
     unread: 0,
     autopilot: false,
+    pins: [],
   };
 }
 
@@ -81,11 +90,19 @@ function fromImported(m: ImportedMessage): Message {
     text: m.text,
     images: m.images,
     links: m.links,
+    reactions: m.reactions,
     at: m.at,
     externalId: m.externalId,
     ...(m.replyTo ? { replyTo: m.replyTo } : {}),
     ...(m.forwarded ? { forwarded: true } : {}),
+    ...(m.edited ? { edited: true } : {}),
+    ...(m.event ? { event: m.event } : {}),
   };
+}
+
+/** Her texts count as unread; calls, pins and my own messages don't. */
+function unreadIn(messages: Pick<Message, "from" | "event">[]): number {
+  return messages.filter((m) => m.from === "them" && !m.event).length;
 }
 
 const RecordSchema = z.record(z.string(), z.unknown());
@@ -296,7 +313,7 @@ export const actions = {
 
   /** Returns false if it couldn't be saved to storage (it still shows until reload). */
   addMessage(chatId: string, from: Speaker, text: string, images: ImageRef[] = []): boolean {
-    const message: Message = { id: newId(), from, text, images, links: [], at: Date.now() };
+    const message: Message = { id: newId(), from, text, images, links: [], reactions: [], at: Date.now() };
     return updateChatById(chatId, (c) => ({ ...c, messages: capped([...c.messages, message]) }));
   },
 
@@ -337,7 +354,7 @@ export const actions = {
   },
 
   /** Creates a chat from a Discord DM and makes it active. */
-  importDiscordChat(accountId: string, dm: DiscordDm, history: ImportedMessage[]): string {
+  importDiscordChat(accountId: string, dm: DiscordDm, history: ImportedMessage[], pins: Pin[]): string {
     const s = readState();
     const chat: Chat = {
       id: newId(),
@@ -348,6 +365,7 @@ export const actions = {
       createdAt: Date.now(),
       unread: 0,
       autopilot: false,
+      pins: pins.slice(0, LIMITS.pins),
       source: {
         kind: ChatSourceKind.Discord,
         accountId,
@@ -379,7 +397,7 @@ export const actions = {
     updateChatById(chat.id, (c) => ({
       ...c,
       messages: capped([...c.messages, fromImported(message)]),
-      unread: opts.countUnread && message.from === "them" ? c.unread + 1 : c.unread,
+      unread: opts.countUnread ? c.unread + unreadIn([message]) : c.unread,
     }));
     return { chatId: chat.id, added: true };
   },
@@ -389,7 +407,7 @@ export const actions = {
     accountId: string,
     channelId: string,
     externalId: string,
-    patch: { text?: string; images?: ImageRef[]; links?: LinkPreview[] },
+    patch: { text?: string; images?: ImageRef[]; links?: LinkPreview[]; edited?: boolean; call?: CallEvent },
   ) {
     const chat = findDiscordChat(readState(), accountId, channelId);
     if (!chat) return;
@@ -397,15 +415,35 @@ export const actions = {
       ...c,
       messages: c.messages.map((m) => {
         if (m.externalId !== externalId) return m;
+        if (m.event) {
+          // Only a call changes after the fact (when it ends).
+          return patch.call && m.event.kind === patch.call.kind ? { ...m, event: patch.call } : m;
+        }
         const next = {
           ...m,
           text: patch.text ?? m.text,
           images: patch.images ?? m.images,
           links: patch.links ?? m.links,
+          ...(patch.edited ? { edited: true } : {}),
         };
         return next.text || next.images.length ? next : m;
       }),
     }));
+  },
+
+  updateReactions(accountId: string, channelId: string, externalId: string, change: ReactionChange) {
+    const chat = findDiscordChat(readState(), accountId, channelId);
+    if (!chat?.messages.some((m) => m.externalId === externalId)) return;
+    updateChatById(chat.id, (c) => ({
+      ...c,
+      messages: c.messages.map((m) =>
+        m.externalId === externalId ? { ...m, reactions: applyReactionChange(m.reactions, change) } : m,
+      ),
+    }));
+  },
+
+  setPins(chatId: string, pins: Pin[]) {
+    updateChatById(chatId, (c) => ({ ...c, pins: pins.slice(0, LIMITS.pins) }));
   },
 
   deleteLiveMessage(accountId: string, channelId: string, externalId: string) {
@@ -428,7 +466,7 @@ export const actions = {
       const known = new Set(c.messages.map((m) => m.externalId).filter(Boolean));
       added = incoming.filter((m) => !known.has(m.externalId));
       if (!added.length) return c;
-      const fromHer = opts.countUnread ? added.filter((m) => m.from === "them").length : 0;
+      const fromHer = opts.countUnread ? unreadIn(added) : 0;
       return { ...c, messages: capped([...c.messages, ...added.map(fromImported)]), unread: c.unread + fromHer };
     });
     return added;
