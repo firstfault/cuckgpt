@@ -23,6 +23,8 @@ export enum AutopilotPhase {
   Sending = "sending",
   /** Writing or sending failed; stays visible until retried or she texts again. */
   Failed = "failed",
+  /** The model judged it's better not to answer; stays until she texts again. */
+  LeftIt = "left_it",
 }
 
 export type AutopilotRun =
@@ -30,7 +32,8 @@ export type AutopilotRun =
   | { phase: AutopilotPhase.Writing }
   | { phase: AutopilotPhase.Scheduled; option: ReplyOption; sendAt: number }
   | { phase: AutopilotPhase.Sending; option: ReplyOption }
-  | { phase: AutopilotPhase.Failed; message: string };
+  | { phase: AutopilotPhase.Failed; message: string }
+  | { phase: AutopilotPhase.LeftIt; reason: string; option: ReplyOption };
 
 /**
  * Discord re-sends TYPING_START about every 10s while she types, so waiting less than this
@@ -154,6 +157,12 @@ export function useAutopilot({ send, notify }: Options) {
     try {
       const res = await requestReplies(readState().settings, chat, "", controller.signal);
       option = res.options[res.bestIndex];
+      if (res.noReply) {
+        // Nothing to send; the best option stays at hand in case you answer anyway.
+        aborts.current.delete(chatId);
+        setRun(chatId, { phase: AutopilotPhase.LeftIt, reason: res.noReply, option });
+        return;
+      }
     } catch (err) {
       if (controller.signal.aborted) return;
       fail(chatId, `Couldn't write a reply to ${name}: ${err instanceof Error ? err.message : "unknown error"}`);
@@ -205,7 +214,9 @@ export function useAutopilot({ send, notify }: Options) {
     /** She's typing: whatever was planned may be out of date, so wait for her. */
     onTheyTyping(chatId: string) {
       const run = runsRef.current[chatId];
-      if (!run || run.phase === AutopilotPhase.Sending || !timing().waitForHer) return;
+      // After leaving it, only an actual text from her starts a new reply.
+      if (!run || run.phase === AutopilotPhase.Sending || run.phase === AutopilotPhase.LeftIt) return;
+      if (!timing().waitForHer) return;
       waitForHer(chatId, Math.max(settleMs(), MIN_SETTLE_WHILE_TYPING_MS));
     },
 
@@ -215,9 +226,12 @@ export function useAutopilot({ send, notify }: Options) {
       if (run && run.phase !== AutopilotPhase.Sending) cancel(chatId);
     },
 
+    /** Send the scheduled reply now, or answer after all when autopilot left it. */
     sendNow(chatId: string) {
       const run = runsRef.current[chatId];
-      if (run?.phase === AutopilotPhase.Scheduled) void fire(chatId, run.option);
+      if (run?.phase === AutopilotPhase.Scheduled || run?.phase === AutopilotPhase.LeftIt) {
+        void fire(chatId, run.option);
+      }
     },
 
     skip: cancel,

@@ -33,6 +33,11 @@ function typingDelay(text: string): number {
   return Math.min(Math.max(700 + text.length * 45, 900), 4500);
 }
 
+/** The moment it takes to tap a GIF from favorites. */
+function gifDelay(): number {
+  return 500 + Math.random() * 1500;
+}
+
 class SendStopped extends Error {}
 
 /** Waits `ms`, or rejects with `SendStopped` as soon as the send is stopped. */
@@ -51,8 +56,11 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-/** One Discord message to send: text, photos (as `data:` URLs), or both. */
-export type OutgoingMessage = { text: string; images: ImageRef[] };
+/**
+ * One Discord message to send: text, photos (as `data:` URLs), or both. `gif` marks a GIF link,
+ * which goes out without "typing…" (it's picked, not typed).
+ */
+export type OutgoingMessage = { text: string; images: ImageRef[]; gif?: boolean };
 
 /** `stopped`: you hit Stop; `unsent` holds what never went out. */
 export type SendResult = { unsent: OutgoingMessage[]; error: string | null; stopped: boolean };
@@ -63,7 +71,8 @@ export function textMessages(bubbles: string[]): OutgoingMessage[] {
 
 /** A reply option's texts, then its GIF as a link (Discord turns it back into the GIF). */
 export function optionMessages(option: ReplyOption): OutgoingMessage[] {
-  return textMessages(option.gif ? [...option.bubbles, option.gif.url] : option.bubbles);
+  const texts = textMessages(option.bubbles);
+  return option.gif ? [...texts, { text: option.gif.url, images: [], gif: true }] : texts;
 }
 
 /** The option as plain text, e.g. for the clipboard or the message box. */
@@ -276,7 +285,9 @@ export function useDiscordChat({ accounts, ...events }: Options) {
         // Stop takes effect between bubbles and during the typing pause; a request
         // already on its way to Discord can't be taken back.
         if (controller.signal.aborted) throw new SendStopped();
-        if (opts.simulateTyping) {
+        if (opts.simulateTyping && message.gif) {
+          await pause(gifDelay(), controller.signal);
+        } else if (opts.simulateTyping) {
           await discordApi.startTyping(token, channelId).catch(() => {});
           await pause(typingDelay(message.text), controller.signal);
         }

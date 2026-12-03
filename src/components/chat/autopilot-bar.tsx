@@ -41,7 +41,9 @@ export function AutopilotBar({ name, run, onSendNow, onSkip, onRetry, onStop, on
           ? <Countdown key={run.sendAt} at={run.sendAt} />
           : run.phase === AutopilotPhase.Failed
             ? run.message
-            : "Sending…";
+            : run.phase === AutopilotPhase.LeftIt
+              ? `Not replying: ${run.reason}`
+              : "Sending…";
 
   const failed = run?.phase === AutopilotPhase.Failed;
   const preview =
@@ -83,6 +85,15 @@ export function AutopilotBar({ name, run, onSendNow, onSkip, onRetry, onStop, on
                 className="h-9 shrink-0 rounded-lg bg-ink px-3 text-sm font-semibold text-paper hover:opacity-90"
               >
                 Send now
+              </button>
+            </>
+          ) : run?.phase === AutopilotPhase.LeftIt ? (
+            <>
+              <button type="button" onClick={onSkip} className={ghostButton}>
+                OK
+              </button>
+              <button type="button" onClick={onSendNow} className={ghostButton}>
+                Reply anyway
               </button>
             </>
           ) : (

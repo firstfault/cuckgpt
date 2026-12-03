@@ -94,6 +94,13 @@ export function SuggestionTray({ tray, skeletonCount, onUse, onEdit, onReroll, o
         </p>
       )}
 
+      {tray.status === TrayStatus.Ready && tray.noReply && (
+        <p className="mb-2 rounded-xl border border-line bg-surface px-3 py-2 text-sm">
+          <span className="font-semibold">Best move: don&apos;t reply.</span>{" "}
+          <span className="text-muted">{tray.noReply}</span>
+        </p>
+      )}
+
       {tray.status === TrayStatus.Ready && (
         <ul className="grid max-h-[40vh] gap-2 overflow-y-auto">
           {tray.options.map((option, i) => (

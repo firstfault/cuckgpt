@@ -152,6 +152,7 @@ export function ChatApp() {
         chatId: target.id,
         options: res.options,
         bestIndex: res.bestIndex,
+        noReply: res.noReply,
         usage: res.usage,
       });
     } catch (err) {

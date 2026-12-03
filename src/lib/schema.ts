@@ -30,6 +30,7 @@ export const LIMITS = {
   /** Pinned messages shown to the model (newest first). */
   promptPins: 50,
   timeZone: 64,
+  noReplyReason: 200,
   /** GIFs offered to the model, most recently used first. */
   gifLibrary: 15,
   /** No GIF is offered while one of my last this-many texts had one. */
@@ -324,6 +325,8 @@ export const ReplyResponseSchema = z
     options: z.array(ReplyOptionSchema).min(1),
     /** The option the model judged most natural to send. */
     bestIndex: z.number().int().min(0),
+    /** Set when the most natural move is not to reply at all: why (options are still written). */
+    noReply: z.string().max(LIMITS.noReplyReason).optional(),
     usage: UsageSchema,
   })
   .refine((r) => r.bestIndex < r.options.length, { message: "bestIndex out of range" });

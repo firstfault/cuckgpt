@@ -2,7 +2,7 @@ import "server-only";
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { MODELS } from "@/lib/models";
-import type { GifPick, ReplyRequestSchema, ReplyResponse } from "@/lib/schema";
+import { LIMITS, type GifPick, type ReplyRequestSchema, type ReplyResponse } from "@/lib/schema";
 import { getAnthropic } from "./anthropic";
 import { structuredOutputSchema } from "./output-schema";
 import { buildMessages, buildSystem } from "./prompt";
@@ -13,6 +13,8 @@ type ReplyRequest = z.infer<typeof ReplyRequestSchema>;
 const ModelOutputSchema = z.object({
   replies: z.array(z.object({ bubbles: z.array(z.string()), gif: z.string().nullable() })),
   best: z.number().int(),
+  /** Why I'd leave it here without replying, or null to reply. */
+  no_reply: z.string().nullable(),
 });
 
 const MODEL_OUTPUT_JSON_SCHEMA = structuredOutputSchema(ModelOutputSchema);
@@ -146,10 +148,13 @@ export async function generateReplies(req: ReplyRequest): Promise<ReplyResponse>
   const options = kept.map(({ bubbles, gif }) => ({ bubbles, ...(gif ? { gif } : {}) }));
   const bestIndex = Math.max(0, kept.findIndex((r) => r.index === parsed.data.best));
 
+  const noReply = parsed.data.no_reply?.trim().slice(0, LIMITS.noReplyReason);
+
   const u = usage;
   return {
     options,
     bestIndex,
+    ...(noReply ? { noReply } : {}),
     usage: {
       inputTokens: u.input_tokens,
       cacheReadTokens: u.cache_read_input_tokens ?? 0,

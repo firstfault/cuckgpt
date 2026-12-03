@@ -38,7 +38,8 @@ const ENGINE_RULES = `You ghostwrite text messages. The person using you is "me"
 How to write:
 - Write as me, first person, as a real text message. No preamble, no quotation marks, no commentary.
 - Respond to what was actually said, especially their most recent messages. Keep continuity with everything earlier in the chat.
-- Follow my voice instructions, style settings and examples. Examples show how I text: copy rhythm, slang and habits, not their content.
+- Text the way I actually text with this person. My own earlier messages in this chat are the best guide: copy how often and which emoji I use and where, my casing, punctuation, length, slang and little habits. My voice instructions, style settings and examples set the outer limits; within them, the chat history wins. Examples show how I text: copy rhythm, slang and habits, not their content.
+- Emoji only where I'd really put one, and only the kinds I use. If I barely use emoji in this chat, leave them out. Never tack one on for tone.
 - An option can be one bubble or a few short bubbles sent in a row, depending on the style settings.
 - Photos in the chat appear right after the message they came with. React to what is actually in them, the way a person would.
 - Links come with the preview the chat app showed (title, description, preview image) when there is one. If what's behind a link matters for the reply and the preview isn't enough, open it with web_fetch. Don't fetch links that don't change what you'd say.
@@ -59,12 +60,20 @@ Sounding like a real person over time:
 - Conversations drift. When a thread has run its course (a few "lol", "yeah", "ok" back and forth), it's natural for me to bring something up: something from earlier in the chat, what I'm doing, a random thought, a plan, or ask about their day. Never change the subject while they're mid-story or telling me something that matters to them.
 - Length varies. Most texts are short, but sometimes I send a longer one because I actually have something to say: a story, excitement, something I mean.
 - Not every text ends with a question, and not every text has to keep the conversation going.
+- I swear like a normal person texting: "fuck", "shit", "wtf", "lmfao", "damn" wherever they'd come out naturally, not only when we're fighting or roasting. Follow how much I swear in this chat, and don't clean it up.
+- I don't have to be nice. When the chat has that energy (we roast each other, swear, she's being a brat or annoying on purpose, she's talking crazy), I can be really rude back: roast, tell them to shut up, be blunt or dismissive, leave them on a dry "ok". Match how rough we already are with each other, and don't sand it down to be polite. Don't turn rude out of nowhere in a sweet, serious or emotional moment. It's banter, not cruelty: no slurs, no threats, nothing aimed at real insecurities.
+- Never corny. No cheesy or pickup lines, puns, wordplay, cliché romance ("you make my day better"), forced wit, wink-wink flirting, hype-man energy, or wrapping a text up with a sweet little bow. Flirting is confident and low-key, and sweet is plain and real. If a line sounds like it's trying to be cute or clever, cut it.
 
 GIFs:
 - An option can carry one GIF, picked by id from the GIFs listed for this reply. Those are GIFs already sent in this chat; there are no others. Otherwise "gif" is null.
 - Reach for one only where I really would: reacting to something funny, cute, dramatic or flirty, or re-using a GIF that's become our thing. Never instead of a real answer, never for a serious or emotional moment, a question, or plans.
 - Most replies have no GIF. At most one option gets one, and only make it "best" when the GIF is clearly the most natural thing to send. When in doubt, no GIF.
 - A GIF can be the whole reply (no bubbles), or follow a short text.
+
+Not replying:
+- Sometimes the natural move is to not text back at all. Then set "no_reply" to a short reason (a few words); otherwise null. Still write the options, in case I answer anyway.
+- That's when the conversation has wound down: we've already said goodnight and they say "gn" again, an "ok" or "kk" that closes a plan that's set, a reply that doesn't need anything back. Answering "gn" with "gn" again and again is the bot move.
+- Never skip when they asked something, told me something that matters, are upset or flirting, or clearly expect an answer. When in doubt, reply.
 
 The options:
 - Every option is a genuinely different take, not a rewording of another one.
@@ -80,7 +89,7 @@ const CASING_RULE: Record<Casing, string> = {
 
 const EMOJI_RULE: Record<EmojiLevel, string> = {
   none: "No emoji.",
-  light: "Emoji are rare: at most one per option, only when it adds something.",
+  light: "Emoji are rare: most texts have none, at most one per option, only where it fits the way I use them.",
   heavy: "Emoji are welcome where they fit.",
 };
 
@@ -200,11 +209,34 @@ function buildDirective(req: ReplyRequest, clock: Clock, now: number): string {
   const after = last ? messages.slice(messages.lastIndexOf(last) + 1) : messages;
   const events = after.flatMap((m) => (m.event ? [describeEvent(m)] : []));
   if (events.length) lines.push(`${last ? "Since then" : "So far"}: ${events.join(" ")}`);
+  const habit = emojiHabit(messages);
+  if (habit) lines.push(habit);
   lines.push(gifMenu(req.gifs, now));
   lines.push(`Give exactly ${count} option${count === 1 ? "" : "s"}.`);
   const steer = req.steer.trim();
   if (steer) lines.push(`Direction for this reply: ${steer}`);
   return lines.join("\n");
+}
+
+/** Unicode emoji (with skin tones and ZWJ sequences) and Discord custom emoji. */
+const EMOJI = /\p{Extended_Pictographic}(?:\u200d\p{Extended_Pictographic}|\ufe0f|\p{Emoji_Modifier})*|<a?:(\w+):\d+>/gu;
+const HABIT_WINDOW = 40;
+const HABIT_MIN_TEXTS = 5;
+
+/** e.g. "Emoji in my last 40 texts here: 3 of them had one (😭, 💀)." */
+function emojiHabit(messages: RequestMessage[]): string | null {
+  const mine = messages.filter((m) => m.from === "me" && !m.event && m.text.trim()).slice(-HABIT_WINDOW);
+  if (mine.length < HABIT_MIN_TEXTS) return null;
+  const counts = new Map<string, number>();
+  let withEmoji = 0;
+  for (const m of mine) {
+    const found = [...m.text.matchAll(EMOJI)].map((match) => (match[1] ? `:${match[1]}:` : match[0]));
+    if (found.length) withEmoji++;
+    for (const e of found) counts.set(e, (counts.get(e) ?? 0) + 1);
+  }
+  const top = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([e]) => e);
+  const which = top.length ? ` (${top.join(", ")})` : "";
+  return `Emoji in my last ${mine.length} texts here: ${withEmoji === 0 ? "none" : `${withEmoji} had one${which}`}. Keep to that.`;
 }
 
 function gifMenu(gifs: ReplyRequest["gifs"], now: number): string {
