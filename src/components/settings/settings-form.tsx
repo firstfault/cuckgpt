@@ -287,8 +287,8 @@ export function SettingsForm() {
             title="Discord"
             description="Chat with her on Discord from here: her messages arrive live and replies send as you."
           >
-            <DiscordSettings connection={app.discord} />
-            {app.discord && (
+            <DiscordSettings accounts={app.discordAccounts} />
+            {app.discordAccounts.length > 0 && (
               <label className="flex items-start gap-3">
                 <input
                   type="checkbox"
@@ -305,7 +305,7 @@ export function SettingsForm() {
                 </span>
               </label>
             )}
-            {app.discord && (
+            {app.discordAccounts.length > 0 && (
               <AutopilotTimingFields
                 timing={s.autopilot}
                 onChange={(patch) => set({ autopilot: { ...s.autopilot, ...patch } })}

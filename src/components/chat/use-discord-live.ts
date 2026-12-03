@@ -1,74 +1,107 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { DiscordGateway, GatewayStatus, type GatewayHandlers } from "@/lib/discord-gateway";
+import type { RawMessage } from "@/lib/discord";
+import { DiscordGateway, GatewayStatus, type MessagePatch } from "@/lib/discord-gateway";
 
-const LOCK_NAME = "cuckgpt:discord-gateway";
+const LOCK_PREFIX = "cuckgpt:discord-gateway";
 
-type LiveHandlers = Omit<GatewayHandlers, "onStatus">;
+export type LiveAccount = { id: string; token: string };
+
+/** Gateway events, tagged with the connected account they arrived on. */
+export type LiveHandlers = {
+  /** A brand-new session (not a resume): events may have been missed, so catch up. */
+  onReady: (accountId: string) => void;
+  onMessageCreate: (accountId: string, channelId: string, message: RawMessage) => void;
+  onMessageUpdate: (accountId: string, patch: MessagePatch) => void;
+  onMessageDelete: (accountId: string, channelId: string, messageId: string) => void;
+  onTypingStart: (accountId: string, channelId: string, userId: string) => void;
+};
 
 export type LiveStatus = { status: GatewayStatus; detail: string | null };
 
-const OFFLINE: LiveStatus = { status: GatewayStatus.Offline, detail: null };
+export const OFFLINE: LiveStatus = { status: GatewayStatus.Offline, detail: null };
 
 /**
- * Keeps one live Discord connection per browser: the first tab to grab the lock connects,
- * others wait and take over if that tab closes.
+ * One live Discord connection per connected account. Each account has its own lock, so in a
+ * browser with several tabs open, exactly one tab holds each account's connection; the others
+ * wait and take over if that tab closes.
  */
-export function useDiscordLive(token: string | null, handlers: LiveHandlers): LiveStatus {
-  const [live, setLive] = useState<LiveStatus>(OFFLINE);
+export function useDiscordLive(accounts: LiveAccount[], handlers: LiveHandlers): Record<string, LiveStatus> {
+  const [statuses, setStatuses] = useState<Record<string, LiveStatus>>({});
   const handlersRef = useRef(handlers);
+  const accountsRef = useRef(accounts);
 
   useEffect(() => {
     handlersRef.current = handlers;
+    accountsRef.current = accounts;
   });
 
+  // Reconnect only when the set of accounts or one of their tokens changes.
+  const key = accounts
+    .map((a) => `${a.id}:${a.token}`)
+    .sort()
+    .join("|");
+
   useEffect(() => {
-    if (!token) return;
-    const abort = new AbortController();
-
-    const run = () =>
-      new Promise<void>((resolve) => {
-        if (abort.signal.aborted) return resolve();
-        const gateway = new DiscordGateway(token, {
-          onStatus: (status, detail) => setLive({ status, detail }),
-          onReady: () => handlersRef.current.onReady(),
-          onMessageCreate: (c, m) => handlersRef.current.onMessageCreate(c, m),
-          onMessageUpdate: (p) => handlersRef.current.onMessageUpdate(p),
-          onMessageDelete: (c, id) => handlersRef.current.onMessageDelete(c, id),
-          onTypingStart: (c, u) => handlersRef.current.onTypingStart(c, u),
-        });
-        gateway.start();
-        abort.signal.addEventListener(
-          "abort",
-          () => {
-            gateway.stop();
-            resolve();
-          },
-          { once: true },
-        );
-      });
-
-    async function acquire() {
-      if (!("locks" in navigator)) return run();
-      const ran = await navigator.locks.request(LOCK_NAME, { ifAvailable: true }, async (lock) => {
-        if (!lock) return false;
-        await run();
-        return true;
-      });
-      if (ran || abort.signal.aborted) return;
-      setLive({ status: GatewayStatus.OtherTab, detail: null });
-      await navigator.locks.request(LOCK_NAME, { signal: abort.signal }, run);
-    }
-
-    acquire().catch(() => {
-      // AbortError when the component unmounts while waiting for the lock.
-    });
+    if (!key) return;
+    const setStatus = (id: string, live: LiveStatus) => setStatuses((prev) => ({ ...prev, [id]: live }));
+    const stops = accountsRef.current.map((account) => connect(account, handlersRef, setStatus));
     return () => {
-      abort.abort();
-      setLive(OFFLINE);
+      stops.forEach((stop) => stop());
+      setStatuses({});
     };
-  }, [token]);
+  }, [key]);
 
-  return token ? live : OFFLINE;
+  return Object.fromEntries(accounts.map((a) => [a.id, statuses[a.id] ?? OFFLINE]));
+}
+
+/** Holds one account's connection (once its lock is ours) until the returned stop is called. */
+function connect(
+  account: LiveAccount,
+  handlersRef: { current: LiveHandlers },
+  setStatus: (id: string, live: LiveStatus) => void,
+): () => void {
+  const abort = new AbortController();
+  const lockName = `${LOCK_PREFIX}:${account.id}`;
+  const h = () => handlersRef.current;
+
+  const run = () =>
+    new Promise<void>((resolve) => {
+      if (abort.signal.aborted) return resolve();
+      const gateway = new DiscordGateway(account.token, {
+        onStatus: (status, detail) => setStatus(account.id, { status, detail }),
+        onReady: () => h().onReady(account.id),
+        onMessageCreate: (c, m) => h().onMessageCreate(account.id, c, m),
+        onMessageUpdate: (p) => h().onMessageUpdate(account.id, p),
+        onMessageDelete: (c, id) => h().onMessageDelete(account.id, c, id),
+        onTypingStart: (c, u) => h().onTypingStart(account.id, c, u),
+      });
+      gateway.start();
+      abort.signal.addEventListener(
+        "abort",
+        () => {
+          gateway.stop();
+          resolve();
+        },
+        { once: true },
+      );
+    });
+
+  async function acquire() {
+    if (!("locks" in navigator)) return run();
+    const ran = await navigator.locks.request(lockName, { ifAvailable: true }, async (lock) => {
+      if (!lock) return false;
+      await run();
+      return true;
+    });
+    if (ran || abort.signal.aborted) return;
+    setStatus(account.id, { status: GatewayStatus.OtherTab, detail: null });
+    await navigator.locks.request(lockName, { signal: abort.signal }, run);
+  }
+
+  acquire().catch(() => {
+    // AbortError when stopped while waiting for the lock.
+  });
+  return () => abort.abort();
 }

@@ -1,10 +1,17 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { messageImages, messageText, toImportedMessage } from "@/lib/discord";
+import { messageImages, messageLinks, messageText, toImportedMessage } from "@/lib/discord";
 import { discordApi } from "@/lib/discord-client";
 import { ChatSourceKind, type Chat, type ImageRef } from "@/lib/schema";
-import { actions, findDiscordChat, readState, type DiscordConnection } from "@/lib/store";
+import {
+  actions,
+  chatAccount,
+  chatAccountId,
+  findDiscordChat,
+  readState,
+  type DiscordConnection,
+} from "@/lib/store";
 import { useDiscordLive, type LiveStatus } from "./use-discord-live";
 
 /** Discord shows "typing…" for ~10s per TYPING_START. */
@@ -15,12 +22,29 @@ function typingDelay(text: string): number {
   return Math.min(Math.max(700 + text.length * 45, 900), 4500);
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+class SendStopped extends Error {}
+
+/** Waits `ms`, or rejects with `SendStopped` as soon as the send is stopped. */
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(new SendStopped());
+    const timer = setTimeout(resolve, ms);
+    signal.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timer);
+        reject(new SendStopped());
+      },
+      { once: true },
+    );
+  });
+}
 
 /** One Discord message to send: text, photos (as `data:` URLs), or both. */
 export type OutgoingMessage = { text: string; images: ImageRef[] };
 
-export type SendResult = { unsent: OutgoingMessage[]; error: string | null };
+/** `stopped`: you hit Stop; `unsent` holds what never went out. */
+export type SendResult = { unsent: OutgoingMessage[]; error: string | null; stopped: boolean };
 
 export function textMessages(bubbles: string[]): OutgoingMessage[] {
   return bubbles.map((text) => ({ text, images: [] }));
@@ -34,13 +58,17 @@ export type LiveChatEvents = {
   onTyping: (chatId: string) => void;
 };
 
-type Options = LiveChatEvents & { connection: DiscordConnection | null };
+type Options = LiveChatEvents & { accounts: DiscordConnection[] };
 
-export function useDiscordChat({ connection, ...events }: Options) {
+const NOT_CONNECTED = "This chat's Discord account isn't connected. Add it in settings.";
+
+export function useDiscordChat({ accounts, ...events }: Options) {
   const [pending, setPending] = useState<{ chatId: string; messages: OutgoingMessage[] } | null>(null);
-  const [typingChannels, setTypingChannels] = useState<ReadonlySet<string>>(new Set());
+  // By chat, not channel: two connected accounts that DM each other share a channel.
+  const [typingChats, setTypingChats] = useState<ReadonlySet<string>>(new Set());
   const [syncingChatId, setSyncingChatId] = useState<string | null>(null);
   const typingTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const sendAborts = useRef(new Map<string, AbortController>());
   const eventsRef = useRef<LiveChatEvents>(events);
 
   useEffect(() => {
@@ -52,16 +80,16 @@ export function useDiscordChat({ connection, ...events }: Options) {
     return () => timers.forEach(clearTimeout);
   }, []);
 
-  function setTyping(channelId: string, typing: boolean) {
+  function setTyping(chatId: string, typing: boolean) {
     const timers = typingTimers.current;
-    clearTimeout(timers.get(channelId));
-    timers.delete(channelId);
-    if (typing) timers.set(channelId, setTimeout(() => setTyping(channelId, false), TYPING_TTL_MS));
-    setTypingChannels((prev) => {
-      if (prev.has(channelId) === typing) return prev;
+    clearTimeout(timers.get(chatId));
+    timers.delete(chatId);
+    if (typing) timers.set(chatId, setTimeout(() => setTyping(chatId, false), TYPING_TTL_MS));
+    setTypingChats((prev) => {
+      if (prev.has(chatId) === typing) return prev;
       const next = new Set(prev);
-      if (typing) next.add(channelId);
-      else next.delete(channelId);
+      if (typing) next.add(chatId);
+      else next.delete(chatId);
       return next;
     });
   }
@@ -72,7 +100,7 @@ export function useDiscordChat({ connection, ...events }: Options) {
    * Returns how many messages were added.
    */
   async function sync(chat: Chat): Promise<number> {
-    const token = readState().discord?.token;
+    const token = chatAccount(readState(), chat)?.token;
     if (!token || chat.source.kind !== ChatSourceKind.Discord) return 0;
     setSyncingChatId(chat.id);
     try {
@@ -89,65 +117,67 @@ export function useDiscordChat({ connection, ...events }: Options) {
     }
   }
 
-  async function catchUpAll() {
-    for (const chat of readState().chats) {
-      if (chat.source.kind !== ChatSourceKind.Discord) continue;
+  async function catchUp(accountId: string) {
+    const s = readState();
+    for (const chat of s.chats) {
+      if (chat.source.kind !== ChatSourceKind.Discord || chatAccountId(s, chat) !== accountId) continue;
       await sync(chat).catch(() => {
         // A chat that fails to catch up stays as is; live events still arrive.
       });
     }
   }
 
-  const live: LiveStatus = useDiscordLive(connection?.token ?? null, {
-    onReady: () => void catchUpAll(),
+  const live: Record<string, LiveStatus> = useDiscordLive(
+    accounts.map((a) => ({ id: a.me.id, token: a.token })),
+    {
+      onReady: (accountId) => void catchUp(accountId),
 
-    onMessageCreate: (channelId, raw) => {
-      const s = readState();
-      if (!s.discord) return;
-      const message = toImportedMessage(raw, s.discord.me.id);
-      if (!message) return;
+      onMessageCreate: (accountId, channelId, raw) => {
+        const s = readState();
+        const message = toImportedMessage(raw, accountId);
+        if (!message) return;
 
-      const active = s.chats.find((c) => c.id === s.activeChatId);
-      const viewing =
-        !document.hidden &&
-        active?.source.kind === ChatSourceKind.Discord &&
-        active.source.channelId === channelId;
+        const chat = findDiscordChat(s, accountId, channelId);
+        const viewing = !document.hidden && chat !== undefined && chat.id === s.activeChatId;
+        const result = actions.applyLiveMessage(accountId, channelId, message, { countUnread: !viewing });
+        // Not added means this app already had it, e.g. the echo of something it just sent.
+        if (!result?.added) return;
+        if (message.from === "me") {
+          eventsRef.current.onMineElsewhere(result.chatId);
+          return;
+        }
+        setTyping(result.chatId, false);
+        eventsRef.current.onIncoming(result.chatId);
+      },
 
-      const result = actions.applyLiveMessage(channelId, message, { countUnread: !viewing });
-      // Not added means this app already had it, e.g. the echo of something it just sent.
-      if (!result?.added) return;
-      if (message.from === "me") {
-        eventsRef.current.onMineElsewhere(result.chatId);
-        return;
-      }
-      setTyping(channelId, false);
-      eventsRef.current.onIncoming(result.chatId);
+      onMessageUpdate: (accountId, patch) => {
+        // Discord sends link previews as a follow-up edit that often has embeds but no content.
+        const hasText = patch.content !== undefined;
+        if (!hasText && !patch.embeds) return;
+        const body = {
+          content: patch.content ?? "",
+          attachments: patch.attachments ?? [],
+          sticker_items: patch.sticker_items ?? [],
+          embeds: patch.embeds ?? [],
+        };
+        actions.editLiveMessage(accountId, patch.channel_id, patch.id, {
+          text: hasText ? messageText(body) : undefined,
+          images: patch.attachments ? messageImages(body) : undefined,
+          links: patch.embeds ? messageLinks(body) : undefined,
+        });
+      },
+
+      onMessageDelete: (accountId, channelId, messageId) =>
+        actions.deleteLiveMessage(accountId, channelId, messageId),
+
+      onTypingStart: (accountId, channelId, userId) => {
+        const chat = findDiscordChat(readState(), accountId, channelId);
+        if (userId === accountId || !chat) return;
+        setTyping(chat.id, true);
+        eventsRef.current.onTyping(chat.id);
+      },
     },
-
-    onMessageUpdate: (patch) => {
-      // Partial updates (e.g. link embeds resolving) carry no content: nothing to change.
-      if (patch.content === undefined) return;
-      const body = {
-        content: patch.content,
-        attachments: patch.attachments ?? [],
-        sticker_items: patch.sticker_items ?? [],
-      };
-      actions.editLiveMessage(patch.channel_id, patch.id, {
-        text: messageText(body),
-        images: patch.attachments ? messageImages(body) : undefined,
-      });
-    },
-
-    onMessageDelete: (channelId, messageId) => actions.deleteLiveMessage(channelId, messageId),
-
-    onTypingStart: (channelId, userId) => {
-      const s = readState();
-      const chat = findDiscordChat(s.chats, channelId);
-      if (userId === s.discord?.me.id || !chat) return;
-      setTyping(channelId, true);
-      eventsRef.current.onTyping(chat.id);
-    },
-  });
+  );
 
   /**
    * Sends messages one by one. With `simulateTyping`, shows "typing…" and waits a beat
@@ -158,33 +188,47 @@ export function useDiscordChat({ connection, ...events }: Options) {
     messages: OutgoingMessage[],
     opts: { simulateTyping: boolean },
   ): Promise<SendResult> {
-    const token = readState().discord?.token;
-    if (!token || chat.source.kind !== ChatSourceKind.Discord) {
-      return { unsent: messages, error: "Connect Discord in settings first." };
+    const account = chatAccount(readState(), chat);
+    if (!account || chat.source.kind !== ChatSourceKind.Discord) {
+      return { unsent: messages, error: NOT_CONNECTED, stopped: false };
     }
+    const { token } = account;
+    const accountId = account.me.id;
     const { channelId } = chat.source;
+    const controller = new AbortController();
+    sendAborts.current.get(chat.id)?.abort();
+    sendAborts.current.set(chat.id, controller);
     setPending({ chatId: chat.id, messages });
+
+    const finish = (result: SendResult): SendResult => {
+      if (sendAborts.current.get(chat.id) === controller) sendAborts.current.delete(chat.id);
+      setPending(null);
+      return result;
+    };
 
     for (let i = 0; i < messages.length; i++) {
       const message = messages[i];
       try {
+        // Stop takes effect between bubbles and during the typing pause; a request
+        // already on its way to Discord can't be taken back.
+        if (controller.signal.aborted) throw new SendStopped();
         if (opts.simulateTyping) {
           await discordApi.startTyping(token, channelId).catch(() => {});
-          await sleep(typingDelay(message.text));
+          await pause(typingDelay(message.text), controller.signal);
         }
         const sent = await discordApi.send(token, channelId, {
           content: message.text,
           images: message.images.map((image) => image.src),
         });
-        actions.applyLiveMessage(channelId, sent, { countUnread: false });
+        actions.applyLiveMessage(accountId, channelId, sent, { countUnread: false });
         setPending((p) => (p ? { ...p, messages: p.messages.slice(1) } : p));
       } catch (err) {
-        setPending(null);
-        return { unsent: messages.slice(i), error: err instanceof Error ? err.message : "Couldn't send." };
+        if (err instanceof SendStopped) return finish({ unsent: messages.slice(i), error: null, stopped: true });
+        const error = err instanceof Error ? err.message : "Couldn't send.";
+        return finish({ unsent: messages.slice(i), error, stopped: false });
       }
     }
-    setPending(null);
-    return { unsent: [], error: null };
+    return finish({ unsent: [], error: null, stopped: false });
   }
 
   return {
@@ -194,8 +238,9 @@ export function useDiscordChat({ connection, ...events }: Options) {
     syncingChatId,
     pendingFor: (chatId: string) => (pending?.chatId === chatId ? pending.messages : []),
     isSending: (chatId: string) => pending?.chatId === chatId,
-    isTyping: (chat: Chat) =>
-      chat.source.kind === ChatSourceKind.Discord && typingChannels.has(chat.source.channelId),
+    /** Cancels whatever hasn't gone out yet in this chat's current send. */
+    stopSending: (chatId: string) => sendAborts.current.get(chatId)?.abort(),
+    isTyping: (chat: Chat) => typingChats.has(chat.id),
   };
 }
 

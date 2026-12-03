@@ -20,6 +20,11 @@ export const LIMITS = {
   exampleText: 2000,
   examples: 50,
   messageText: 4000,
+  /** Length kept of the message a reply quotes. */
+  replyPreview: 300,
+  linksPerMessage: 4,
+  linkTitle: 200,
+  linkDescription: 500,
   imagesPerMessage: 10,
   /** Only the newest this-many photos in a chat are shown to the model; older ones become text. */
   promptImages: 8,
@@ -103,15 +108,39 @@ export const ImageRefSchema = z.object({
 });
 export type ImageRef = z.infer<typeof ImageRefSchema>;
 
+/** The message a reply quotes, as it looked when the reply arrived. */
+export const ReplyRefSchema = z.object({
+  externalId: z.string(),
+  /** Missing when the quoted message was deleted. */
+  from: Speaker.optional(),
+  text: z.string().max(LIMITS.replyPreview),
+});
+export type ReplyRef = z.infer<typeof ReplyRefSchema>;
+
+/** A link in a message, with the preview Discord unfurled for it. */
+export const LinkPreviewSchema = z.object({
+  url: z.string(),
+  title: z.string().max(LIMITS.linkTitle).optional(),
+  description: z.string().max(LIMITS.linkDescription).optional(),
+  /** e.g. "YouTube", "Tenor", or the account a tweet is from. */
+  site: z.string().max(LIMITS.linkTitle).optional(),
+  image: ImageRefSchema.optional(),
+});
+export type LinkPreview = z.infer<typeof LinkPreviewSchema>;
+
 export const MessageSchema = z.object({
   id: z.string(),
   from: Speaker,
   /** May be empty when the message is only images. */
   text: z.string().max(LIMITS.messageText),
   images: z.array(ImageRefSchema).max(LIMITS.imagesPerMessage).default([]),
+  links: z.array(LinkPreviewSchema).max(LIMITS.linksPerMessage).default([]),
   at: z.number(),
   /** Id of the message on the platform it was imported from, used to dedupe syncs. */
   externalId: z.string().optional(),
+  replyTo: ReplyRefSchema.optional(),
+  /** Text and images came from someone else's message, forwarded into this chat. */
+  forwarded: z.boolean().optional(),
 });
 export type Message = z.infer<typeof MessageSchema>;
 
@@ -124,6 +153,11 @@ export const ChatSourceSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal(ChatSourceKind.Manual) }),
   z.object({
     kind: z.literal(ChatSourceKind.Discord),
+    /**
+     * Discord user id of the connected account this DM belongs to. Only missing on chats
+     * saved before multiple accounts existed; those belong to the first account.
+     */
+    accountId: z.string().optional(),
     channelId: z.string(),
     userId: z.string(),
     username: z.string(),
@@ -154,7 +188,17 @@ export const ReplyRequestSchema = z.object({
     notes: z.string().max(LIMITS.notes),
     messages: z
       .array(
-        MessageSchema.pick({ from: true, text: true }).extend({
+        MessageSchema.pick({ from: true, text: true, forwarded: true }).extend({
+          replyTo: ReplyRefSchema.pick({ from: true, text: true }).optional(),
+          links: z
+            .array(
+              LinkPreviewSchema.pick({ url: true, title: true, description: true, site: true }).extend({
+                /** Preview image, only for recent messages (shares the photo budget). */
+                imageSrc: z.string().optional(),
+              }),
+            )
+            .max(LIMITS.linksPerMessage)
+            .default([]),
           images: z.array(ImageRefSchema.pick({ src: true })).max(LIMITS.imagesPerMessage).default([]),
           /** Older photos not sent to the model, mentioned as text instead. */
           omittedImages: z.number().int().min(0).max(LIMITS.imagesPerMessage).default(0),

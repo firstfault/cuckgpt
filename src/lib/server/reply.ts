@@ -18,6 +18,24 @@ const ModelOutputSchema = z.object({
 const MODEL_OUTPUT_JSON_SCHEMA = structuredOutputSchema(ModelOutputSchema);
 
 const FALLBACK_BETA = "server-side-fallback-2026-07-01";
+/** Web fetch runs on Anthropic's side; these cap how much it can read per reply. */
+const WEB_FETCH_MAX_USES = 2;
+const WEB_FETCH_MAX_CONTENT_TOKENS = 4000;
+/** A server-tool turn can pause mid-way; resume it at most this many times. */
+const MAX_CONTINUATIONS = 2;
+
+/** The JSON answer is the text after the last tool use (or thinking) in the turn. */
+function finalText(content: Anthropic.Beta.BetaContentBlock[]): string {
+  let start = 0;
+  content.forEach((block, i) => {
+    if (block.type !== "text") start = i + 1;
+  });
+  return content
+    .slice(start)
+    .filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === "text")
+    .map((b) => b.text)
+    .join("");
+}
 
 export enum ReplyFailure {
   Refused = "refused",
@@ -38,32 +56,65 @@ export async function generateReplies(req: ReplyRequest): Promise<ReplyResponse>
   const { model, effort, variants } = req.settings;
   const fallback = MODELS[model].supportsFallback;
 
-  const response = await getAnthropic().beta.messages.create({
+  const messages = await buildMessages(req);
+  const request = {
     model,
     max_tokens: 16000,
     system: buildSystem(req.settings),
-    messages: await buildMessages(req),
+    // Always sent, so the cached prefix (tools render first) is the same with or without links.
+    tools: [
+      {
+        type: MODELS[model].webFetchTool,
+        name: "web_fetch" as const,
+        max_uses: WEB_FETCH_MAX_USES,
+        max_content_tokens: WEB_FETCH_MAX_CONTENT_TOKENS,
+      },
+    ],
     output_config: {
       effort,
-      format: { type: "json_schema", schema: MODEL_OUTPUT_JSON_SCHEMA },
+      format: { type: "json_schema" as const, schema: MODEL_OUTPUT_JSON_SCHEMA },
     },
     ...(fallback ? { betas: [FALLBACK_BETA], fallbacks: "default" as const } : {}),
-  });
+  };
+
+  let response = await getAnthropic().beta.messages.create({ ...request, messages });
+  const usage = { ...response.usage };
+  for (let i = 0; i < MAX_CONTINUATIONS && response.stop_reason === "pause_turn"; i++) {
+    // Send the paused turn back as-is; the API resumes from its trailing tool use.
+    response = await getAnthropic().beta.messages.create({
+      ...request,
+      messages: [...messages, { role: "assistant", content: response.content }],
+    });
+    usage.input_tokens += response.usage.input_tokens;
+    usage.output_tokens += response.usage.output_tokens;
+    usage.cache_read_input_tokens = (usage.cache_read_input_tokens ?? 0) + (response.usage.cache_read_input_tokens ?? 0);
+    usage.cache_creation_input_tokens =
+      (usage.cache_creation_input_tokens ?? 0) + (response.usage.cache_creation_input_tokens ?? 0);
+  }
 
   if (response.stop_reason === "refusal") {
+    const details = response.stop_details?.type === "refusal" ? response.stop_details : null;
+    console.warn("[reply] refused", {
+      model: response.model,
+      category: details?.category ?? null,
+      explanation: details?.explanation ?? null,
+      requestId: response._request_id,
+    });
+    const why = details?.category ? ` (safety filter: ${details.category})` : "";
     throw new ReplyError(
       ReplyFailure.Refused,
-      "The model passed on this one. Try a different direction or edit the last message.",
+      `The model passed on this one${why}. Try a different direction or edit the last message.`,
     );
   }
   if (response.stop_reason === "max_tokens") {
     throw new ReplyError(ReplyFailure.Truncated, "The reply got cut off. Try again.");
   }
 
-  const text = response.content
-    .filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === "text")
-    .map((b) => b.text)
-    .join("");
+  if (response.stop_reason === "pause_turn") {
+    throw new ReplyError(ReplyFailure.Truncated, "Reading the link took too long. Try again.");
+  }
+
+  const text = finalText(response.content);
 
   let json: unknown;
   try {
@@ -88,7 +139,7 @@ export async function generateReplies(req: ReplyRequest): Promise<ReplyResponse>
   const options = kept.map(({ bubbles }) => ({ bubbles }));
   const bestIndex = Math.max(0, kept.findIndex((r) => r.index === parsed.data.best));
 
-  const u = response.usage;
+  const u = usage;
   return {
     options,
     bestIndex,

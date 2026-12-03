@@ -10,6 +10,8 @@ import { isVisionMediaType, type VisionMediaType } from "@/lib/discord";
 export type LoadedImage = { mediaType: VisionMediaType; base64: string; bytes: Uint8Array<ArrayBuffer> };
 
 const ALLOWED_HOSTS = new Set(["cdn.discordapp.com", "media.discordapp.net"]);
+/** Discord's proxies for link-preview images, e.g. images-ext-1.discordapp.net. */
+const ALLOWED_HOST_PATTERN = /^images-ext-\d+\.discordapp\.net$/;
 /** Keeps the base64 form under the API's 5 MB per-image limit. */
 const MAX_IMAGE_BYTES = 3_750_000;
 const FETCH_TIMEOUT_MS = 8_000;
@@ -36,7 +38,8 @@ export function parseImageDataUrl(src: string): LoadedImage | null {
 function allowedRemote(src: string): URL | null {
   try {
     const url = new URL(src);
-    return url.protocol === "https:" && ALLOWED_HOSTS.has(url.hostname) ? url : null;
+    const allowed = ALLOWED_HOSTS.has(url.hostname) || ALLOWED_HOST_PATTERN.test(url.hostname);
+    return url.protocol === "https:" && allowed ? url : null;
   } catch {
     return null;
   }

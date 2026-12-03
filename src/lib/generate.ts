@@ -49,13 +49,27 @@ export async function requestReplies(
  * Between `limit - step + 1` and `limit` photos are kept.
  */
 function withRecentImages(messages: Message[], limit: number, step: number) {
-  const total = messages.reduce((n, m) => n + m.images.length, 0);
+  const total = messages.reduce((n, m) => n + m.images.length + m.links.filter((l) => l.image).length, 0);
   const cutoff = Math.ceil(Math.max(0, total - limit) / step) * step;
 
   let index = 0;
-  return messages.map(({ from, text, images }) => {
+  return messages.map(({ from, text, images, links, replyTo, forwarded }) => {
     const kept: { src: string }[] = [];
     for (const { src } of images) if (index++ >= cutoff) kept.push({ src });
-    return { from, text, images: kept, omittedImages: images.length - kept.length };
+    return {
+      from,
+      text,
+      images: kept,
+      omittedImages: images.length - kept.length,
+      links: links.map(({ url, title, description, site, image }) => ({
+        url,
+        title,
+        description,
+        site,
+        ...(image && index++ >= cutoff ? { imageSrc: image.src } : {}),
+      })),
+      ...(replyTo ? { replyTo: { from: replyTo.from, text: replyTo.text } } : {}),
+      ...(forwarded ? { forwarded: true } : {}),
+    };
   });
 }

@@ -176,6 +176,10 @@ export function useAutopilot({ send, notify }: Options) {
     const result = await deps.current.send(chat, textMessages(option.bubbles));
     setRun(chatId, null);
 
+    if (result.stopped) {
+      rerun.current.delete(chatId);
+      return;
+    }
     if (result.error) {
       rerun.current.delete(chatId);
       fail(chatId, `Couldn't send: ${result.error}`);

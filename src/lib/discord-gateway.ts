@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { RawAttachmentSchema, RawMessageSchema, RawStickerSchema, type RawMessage } from "./discord";
+import {
+  RawAttachmentSchema,
+  RawEmbedSchema,
+  RawMessageSchema,
+  RawStickerSchema,
+  type RawMessage,
+} from "./discord";
 
 /**
  * Minimal Discord gateway (websocket) client for a user account, run in the browser.
@@ -69,6 +75,7 @@ const MessageUpdateData = z.object({
   content: z.string().optional(),
   attachments: z.array(RawAttachmentSchema).optional(),
   sticker_items: z.array(RawStickerSchema).optional(),
+  embeds: z.array(RawEmbedSchema).optional(),
 });
 const MessageDeleteData = z.object({ id: z.string(), channel_id: z.string() });
 const TypingStartData = z.object({ channel_id: z.string(), user_id: z.string() });

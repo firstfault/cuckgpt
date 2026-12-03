@@ -9,13 +9,15 @@ import { ChatSourceKind, LIMITS, type Chat } from "@/lib/schema";
 
 type Props = {
   chat: Chat;
+  /** e.g. "as @alt" when several accounts are connected. */
+  accountNote?: string;
   syncing: boolean;
   onSync: () => void;
   onToggleAutopilot: () => void;
   onOpenMenu: () => void;
 };
 
-export function ChatHeader({ chat, syncing, onSync, onToggleAutopilot, onOpenMenu }: Props) {
+export function ChatHeader({ chat, accountNote, syncing, onSync, onToggleAutopilot, onOpenMenu }: Props) {
   const discord = chat.source.kind === ChatSourceKind.Discord ? chat.source : null;
   const [open, setOpen] = useState(false);
   const panelId = useId();
@@ -43,7 +45,7 @@ export function ChatHeader({ chat, syncing, onSync, onToggleAutopilot, onOpenMen
           <h1 className="truncate font-semibold leading-tight">{name}</h1>
           <p className="truncate text-xs text-muted">
             {discord
-              ? `Discord · @${discord.username}`
+              ? `Discord · @${discord.username}${accountNote ? ` · ${accountNote}` : ""}`
               : chat.notes.trim() || "No notes yet. Tell it who she is for better replies."}
           </p>
         </div>

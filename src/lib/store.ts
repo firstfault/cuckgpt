@@ -10,6 +10,7 @@ import {
   SettingsSchema,
   type Chat,
   type ImageRef,
+  type LinkPreview,
   type Message,
   type Settings,
   type Speaker,
@@ -32,8 +33,8 @@ const AppStateSchema = z.object({
   settings: SettingsSchema,
   chats: z.array(ChatSchema),
   activeChatId: z.string().nullable(),
-  /** Kept apart from `settings` so the token is never sent with reply requests. */
-  discord: DiscordConnectionSchema.nullable().default(null),
+  /** Kept apart from `settings` so tokens are never sent with reply requests. */
+  discordAccounts: z.array(DiscordConnectionSchema).default([]),
 });
 export type AppState = z.infer<typeof AppStateSchema>;
 
@@ -60,7 +61,7 @@ function initialState(): AppState {
     settings: SettingsSchema.parse({}),
     chats: [chat],
     activeChatId: chat.id,
-    discord: null,
+    discordAccounts: [],
   };
 }
 
@@ -74,7 +75,42 @@ function capped(messages: Message[]): Message[] {
 }
 
 function fromImported(m: ImportedMessage): Message {
-  return { id: newId(), from: m.from, text: m.text, images: m.images, at: m.at, externalId: m.externalId };
+  return {
+    id: newId(),
+    from: m.from,
+    text: m.text,
+    images: m.images,
+    links: m.links,
+    at: m.at,
+    externalId: m.externalId,
+    ...(m.replyTo ? { replyTo: m.replyTo } : {}),
+    ...(m.forwarded ? { forwarded: true } : {}),
+  };
+}
+
+const RecordSchema = z.record(z.string(), z.unknown());
+
+/**
+ * Saves from before multiple accounts had one `discord` connection. Turn it into the first
+ * entry of `discordAccounts` and point its Discord chats at it.
+ */
+function migrateSingleAccount(raw: unknown): unknown {
+  const stored = RecordSchema.safeParse(raw);
+  if (!stored.success || !("discord" in stored.data)) return raw;
+  const { discord, ...rest } = stored.data;
+  const legacy = DiscordConnectionSchema.safeParse(discord);
+  if (!legacy.success) return rest;
+
+  const accountId = legacy.data.me.id;
+  const chats = Array.isArray(rest.chats)
+    ? rest.chats.map((c) => {
+        const chat = RecordSchema.safeParse(c);
+        const source = RecordSchema.safeParse(chat.success ? chat.data.source : null);
+        if (!chat.success || !source.success || source.data.kind !== ChatSourceKind.Discord) return c;
+        return source.data.accountId ? c : { ...chat.data, source: { ...source.data, accountId } };
+      })
+    : rest.chats;
+  return { ...rest, chats, discordAccounts: [legacy.data] };
 }
 
 /**
@@ -83,11 +119,11 @@ function fromImported(m: ImportedMessage): Message {
  */
 function salvage(raw: unknown): AppState {
   const fresh = initialState();
-  const obj = z.record(z.string(), z.unknown()).safeParse(raw);
+  const obj = RecordSchema.safeParse(raw);
   if (!obj.success) return fresh;
   const stored = obj.data;
 
-  const storedSettings = z.record(z.string(), z.unknown()).safeParse(stored.settings);
+  const storedSettings = RecordSchema.safeParse(stored.settings);
   const settings = { ...fresh.settings };
   if (storedSettings.success) {
     // Per field, so one invalid setting only resets itself.
@@ -106,13 +142,18 @@ function salvage(raw: unknown): AppState {
   if (!chats.length) chats.push(createChat());
 
   const active = z.string().safeParse(stored.activeChatId);
-  const discord = DiscordConnectionSchema.safeParse(stored.discord);
+  const accounts = Array.isArray(stored.discordAccounts)
+    ? stored.discordAccounts.flatMap((a) => {
+        const account = DiscordConnectionSchema.safeParse(a);
+        return account.success ? [account.data] : [];
+      })
+    : [];
 
   return {
     settings,
     chats,
     activeChatId: active.success && chats.some((c) => c.id === active.data) ? active.data : chats[0].id,
-    discord: discord.success ? discord.data : null,
+    discordAccounts: accounts,
   };
 }
 
@@ -126,8 +167,9 @@ function load(): AppState {
     // unreadable storage or corrupted JSON: nothing to salvage
     return initialState();
   }
-  const parsed = AppStateSchema.safeParse(raw);
-  return parsed.success ? parsed.data : salvage(raw);
+  const migrated = migrateSingleAccount(raw);
+  const parsed = AppStateSchema.safeParse(migrated);
+  return parsed.success ? parsed.data : salvage(migrated);
 }
 
 let state: AppState | null = null;
@@ -180,8 +222,34 @@ function updateChatById(id: string, fn: (chat: Chat) => Chat): boolean {
   return commit({ ...s, chats: s.chats.map((c) => (c.id === id ? fn(c) : c)) });
 }
 
-export function findDiscordChat(chats: Chat[], channelId: string): Chat | undefined {
-  return chats.find((c) => c.source.kind === ChatSourceKind.Discord && c.source.channelId === channelId);
+type AccountsState = Pick<AppState, "discordAccounts">;
+
+/** Id of the connected account a Discord chat belongs to (older chats: the first account). */
+export function chatAccountId(s: AccountsState, chat: Chat): string | undefined {
+  if (chat.source.kind !== ChatSourceKind.Discord) return undefined;
+  return chat.source.accountId ?? s.discordAccounts[0]?.me.id;
+}
+
+export function chatAccount(s: AccountsState, chat: Chat): DiscordConnection | undefined {
+  const id = chatAccountId(s, chat);
+  return s.discordAccounts.find((a) => a.me.id === id);
+}
+
+/**
+ * The chat for a DM as seen from one account. Two connected accounts that DM each other
+ * share a channel id, so the account is part of the lookup.
+ */
+export function findDiscordChat(
+  s: Pick<AppState, "chats" | "discordAccounts">,
+  accountId: string,
+  channelId: string,
+): Chat | undefined {
+  return s.chats.find(
+    (c) =>
+      c.source.kind === ChatSourceKind.Discord &&
+      c.source.channelId === channelId &&
+      chatAccountId(s, c) === accountId,
+  );
 }
 
 export const actions = {
@@ -228,7 +296,7 @@ export const actions = {
 
   /** Returns false if it couldn't be saved to storage (it still shows until reload). */
   addMessage(chatId: string, from: Speaker, text: string, images: ImageRef[] = []): boolean {
-    const message: Message = { id: newId(), from, text, images, at: Date.now() };
+    const message: Message = { id: newId(), from, text, images, links: [], at: Date.now() };
     return updateChatById(chatId, (c) => ({ ...c, messages: capped([...c.messages, message]) }));
   },
 
@@ -245,16 +313,31 @@ export const actions = {
     commit({ ...s, chats: [chat], activeChatId: chat.id });
   },
 
+  /** Adds an account, or refreshes the token of one that's already connected. */
   connectDiscord(connection: DiscordConnection) {
-    commit({ ...readState(), discord: connection });
+    const s = readState();
+    const exists = s.discordAccounts.some((a) => a.me.id === connection.me.id);
+    const discordAccounts = exists
+      ? s.discordAccounts.map((a) => (a.me.id === connection.me.id ? connection : a))
+      : [...s.discordAccounts, connection];
+    commit({ ...s, discordAccounts });
   },
 
-  disconnectDiscord() {
-    commit({ ...readState(), discord: null });
+  /** Removes an account. Its chats stay (read-only) with autopilot turned off. */
+  disconnectDiscord(accountId: string) {
+    const s = readState();
+    const chats = s.chats.map((c) => (c.autopilot && chatAccountId(s, c) === accountId ? { ...c, autopilot: false } : c));
+    // Pin older chats to their account first, so removing it doesn't hand them to another one.
+    const pinned = chats.map((c) =>
+      c.source.kind === ChatSourceKind.Discord && !c.source.accountId
+        ? { ...c, source: { ...c.source, accountId: chatAccountId(s, c) } }
+        : c,
+    );
+    commit({ ...s, chats: pinned, discordAccounts: s.discordAccounts.filter((a) => a.me.id !== accountId) });
   },
 
   /** Creates a chat from a Discord DM and makes it active. */
-  importDiscordChat(dm: DiscordDm, history: ImportedMessage[]): string {
+  importDiscordChat(accountId: string, dm: DiscordDm, history: ImportedMessage[]): string {
     const s = readState();
     const chat: Chat = {
       id: newId(),
@@ -267,6 +350,7 @@ export const actions = {
       autopilot: false,
       source: {
         kind: ChatSourceKind.Discord,
+        accountId,
         channelId: dm.channelId,
         userId: dm.user.id,
         username: dm.user.username,
@@ -282,11 +366,12 @@ export const actions = {
    * whether it was new, or null when no imported chat matches the channel.
    */
   applyLiveMessage(
+    accountId: string,
     channelId: string,
     message: ImportedMessage,
     opts: { countUnread: boolean },
   ): { chatId: string; added: boolean } | null {
-    const chat = findDiscordChat(readState().chats, channelId);
+    const chat = findDiscordChat(readState(), accountId, channelId);
     if (!chat) return null;
     if (chat.messages.some((m) => m.externalId === message.externalId)) {
       return { chatId: chat.id, added: false };
@@ -299,21 +384,32 @@ export const actions = {
     return { chatId: chat.id, added: true };
   },
 
-  editLiveMessage(channelId: string, externalId: string, patch: { text: string; images?: ImageRef[] }) {
-    const chat = findDiscordChat(readState().chats, channelId);
+  /** Applies an edit from Discord. Fields left out (e.g. a preview-only update) stay as they were. */
+  editLiveMessage(
+    accountId: string,
+    channelId: string,
+    externalId: string,
+    patch: { text?: string; images?: ImageRef[]; links?: LinkPreview[] },
+  ) {
+    const chat = findDiscordChat(readState(), accountId, channelId);
     if (!chat) return;
     updateChatById(chat.id, (c) => ({
       ...c,
       messages: c.messages.map((m) => {
         if (m.externalId !== externalId) return m;
-        const next = { ...m, text: patch.text, images: patch.images ?? m.images };
+        const next = {
+          ...m,
+          text: patch.text ?? m.text,
+          images: patch.images ?? m.images,
+          links: patch.links ?? m.links,
+        };
         return next.text || next.images.length ? next : m;
       }),
     }));
   },
 
-  deleteLiveMessage(channelId: string, externalId: string) {
-    const chat = findDiscordChat(readState().chats, channelId);
+  deleteLiveMessage(accountId: string, channelId: string, externalId: string) {
+    const chat = findDiscordChat(readState(), accountId, channelId);
     if (!chat) return;
     updateChatById(chat.id, (c) => ({
       ...c,

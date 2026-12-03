@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ChairMark } from "@/components/chair-mark";
 import { requestReplies } from "@/lib/generate";
-import { actions, readState, useAppState } from "@/lib/store";
+import { actions, chatAccount, readState, useAppState } from "@/lib/store";
 import { ChatSourceKind, type Chat, type ReplyOption } from "@/lib/schema";
 import { AutopilotBar } from "./autopilot-bar";
 import { ChatHeader } from "./chat-header";
@@ -14,6 +14,7 @@ import { Sidebar } from "./sidebar";
 import { SuggestionTray } from "./suggestion-tray";
 import { IDLE_TRAY, TrayStatus, type Tray } from "./tray";
 import { useAutopilot } from "./use-autopilot";
+import { OFFLINE } from "./use-discord-live";
 import { textMessages, useDiscordChat, type OutgoingMessage } from "./use-discord-chat";
 
 /** Wait for her to finish a burst of texts before auto-cooking. */
@@ -36,7 +37,7 @@ export function ChatApp() {
   // The live-chat events below call into `autopilot`, which is declared after this hook;
   // they only run on later events, by which point it exists.
   const discord = useDiscordChat({
-    connection: app?.discord ?? null,
+    accounts: app?.discordAccounts ?? [],
     onIncoming: (chatId) => {
       const s = readState();
       if (s.chats.find((c) => c.id === chatId)?.autopilot) {
@@ -108,6 +109,16 @@ export function ChatApp() {
   }
 
   const chat = app.chats.find((c) => c.id === app.activeChatId) ?? app.chats[0];
+  const account = chatAccount(app, chat);
+  // Which of your accounts this chat is on, when that isn't obvious.
+  const accountNote =
+    chat.source.kind !== ChatSourceKind.Discord
+      ? undefined
+      : !account
+        ? "account not connected"
+        : app.discordAccounts.length > 1
+          ? `as @${account.me.username}`
+          : undefined;
   const isDiscord = chat.source.kind === ChatSourceKind.Discord;
   const visibleTray = tray.status !== TrayStatus.Idle && tray.chatId === chat.id ? tray : IDLE_TRAY;
   const cooking = visibleTray.status === TrayStatus.Loading;
@@ -154,6 +165,14 @@ export function ChatApp() {
     // Replying yourself takes over from any autopilot reply in progress.
     autopilot.onMyMessage(target.id);
     const result = await discord.send(target, messages, { simulateTyping });
+    if (result.stopped) {
+      if (result.unsent.length) {
+        setDraft(target.id, result.unsent.map((m) => m.text).filter(Boolean).join("\n"));
+        const n = result.unsent.length;
+        setToast(`Stopped. ${n} message${n === 1 ? "" : "s"} not sent; the text is back in the box.`);
+      }
+      return;
+    }
     if (result.error) {
       // Put unsent text back to retry; unsent photos need re-attaching.
       setDraft(target.id, result.unsent.map((m) => m.text).filter(Boolean).join("\n"));
@@ -246,7 +265,11 @@ export function ChatApp() {
       setMenuOpen(false);
       setImportOpen(true);
     },
-    live: app.discord ? discord.live : null,
+    accounts: app.discordAccounts.map((a) => ({
+      id: a.me.id,
+      username: a.me.username,
+      live: discord.live[a.me.id] ?? OFFLINE,
+    })),
   };
 
   return (
@@ -274,6 +297,7 @@ export function ChatApp() {
         <ChatHeader
           key={`header-${chat.id}`}
           chat={chat}
+          accountNote={accountNote}
           syncing={discord.syncingChatId === chat.id}
           onSync={syncActive}
           onToggleAutopilot={toggleAutopilot}
@@ -281,7 +305,12 @@ export function ChatApp() {
         />
 
         <div className="min-h-0 flex-1 overflow-y-auto">
-          <MessageList chat={chat} pending={discord.pendingFor(chat.id)} typing={discord.isTyping(chat)} />
+          <MessageList
+            chat={chat}
+            pending={discord.pendingFor(chat.id)}
+            onStopSending={() => discord.stopSending(chat.id)}
+            typing={discord.isTyping(chat)}
+          />
         </div>
 
         <SuggestionTray
@@ -300,6 +329,7 @@ export function ChatApp() {
             onSendNow={() => autopilot.sendNow(chat.id)}
             onSkip={() => autopilot.skip(chat.id)}
             onRetry={() => autopilot.retry(chat.id)}
+            onStop={() => discord.stopSending(chat.id)}
             onTurnOff={() => autopilot.disable(chat.id)}
           />
         )}
@@ -319,7 +349,7 @@ export function ChatApp() {
       <DiscordImportDialog
         open={importOpen}
         onClose={() => setImportOpen(false)}
-        connection={app.discord}
+        accounts={app.discordAccounts}
         chats={app.chats}
       />
 

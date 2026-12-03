@@ -15,6 +15,8 @@ type ModelSpec = {
   blurb: string;
   /** Server-side refusal fallback ("fallbacks": "default") is only offered on some models. */
   supportsFallback: boolean;
+  /** Newest web fetch tool the model supports (the 2026 version adds result filtering). */
+  webFetchTool: "web_fetch_20260209" | "web_fetch_20250910";
 };
 
 export const MODELS: Record<ModelId, ModelSpec> = {
@@ -22,16 +24,19 @@ export const MODELS: Record<ModelId, ModelSpec> = {
     label: "Opus 5.5",
     blurb: "Best reads on tone and subtext.",
     supportsFallback: true,
+    webFetchTool: "web_fetch_20260209",
   },
   "claude-sonnet-5-5": {
     label: "Sonnet 5.5",
     blurb: "Fast and sharp. Half the price of Opus.",
     supportsFallback: true,
+    webFetchTool: "web_fetch_20260209",
   },
   "claude-haiku-5-5": {
     label: "Haiku 5.5",
     blurb: "Near-instant and cheapest.",
     supportsFallback: false,
+    webFetchTool: "web_fetch_20250910",
   },
 };
 

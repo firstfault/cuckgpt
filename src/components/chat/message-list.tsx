@@ -1,11 +1,12 @@
 "use client";
 
-import { Fragment, useEffect, useRef } from "react";
-import { X } from "lucide-react";
+import { Fragment, useEffect, useMemo, useRef } from "react";
+import { CornerUpLeft, Forward, X } from "lucide-react";
 import { ChairMark } from "@/components/chair-mark";
 import { cn } from "@/lib/cn";
 import { actions } from "@/lib/store";
-import type { Chat } from "@/lib/schema";
+import type { Chat, ReplyRef } from "@/lib/schema";
+import { LinkPreviews, Linkified } from "./link-previews";
 import { MessageImages } from "./message-images";
 import type { OutgoingMessage } from "./use-discord-chat";
 
@@ -30,12 +31,47 @@ type Props = {
   chat: Chat;
   /** Messages on their way to Discord, shown dimmed until confirmed. */
   pending?: OutgoingMessage[];
+  onStopSending?: () => void;
   typing?: boolean;
 };
 
-export function MessageList({ chat, pending = [], typing = false }: Props) {
+function anchorId(externalId: string): string {
+  return `dm-${externalId}`;
+}
+
+/** The quoted message a reply answers; jumps to it when it's still in the chat. */
+function ReplyQuote({ reply, name, inChat }: { reply: ReplyRef; name: string; inChat: boolean }) {
+  const who = reply.from === "me" ? "You" : reply.from === "them" ? name : null;
+  const label = who ? `Replying to ${who}: ${reply.text}` : "Replying to a deleted message";
+  return (
+    <button
+      type="button"
+      disabled={!inChat}
+      onClick={() => document.getElementById(anchorId(reply.externalId))?.scrollIntoView({ block: "center" })}
+      aria-label={inChat ? `${label}. Jump to that message` : label}
+      className="flex max-w-full items-center gap-1.5 rounded-lg border-l-2 border-line py-0.5 pl-2 pr-1 text-left text-xs text-muted enabled:hover:text-ink disabled:cursor-default"
+    >
+      <CornerUpLeft className="size-3 shrink-0" aria-hidden />
+      <span className="truncate">
+        {who ? (
+          <>
+            <span className="font-medium">{who}</span> {reply.text}
+          </>
+        ) : (
+          "Deleted message"
+        )}
+      </span>
+    </button>
+  );
+}
+
+export function MessageList({ chat, pending = [], onStopSending, typing = false }: Props) {
   const endRef = useRef<HTMLLIElement>(null);
   const name = chat.name.trim() || "her";
+  const externalIds = useMemo(
+    () => new Set(chat.messages.flatMap((m) => (m.externalId ? [m.externalId] : []))),
+    [chat.messages],
+  );
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: "end" });
@@ -71,11 +107,21 @@ export function MessageList({ chat, pending = [], typing = false }: Props) {
               </li>
             )}
             <li
+              id={m.externalId ? anchorId(m.externalId) : undefined}
               title={timeFormat.format(m.at)}
               className={cn("group flex items-center gap-1.5", mine && "flex-row-reverse", newRun && "mt-3")}
             >
               <div className={cn("flex max-w-[78%] flex-col gap-1", mine ? "items-end" : "items-start")}>
                 <span className="sr-only">{mine ? "You:" : `${name}:`}</span>
+                {m.forwarded && (
+                  <span className="flex items-center gap-1 text-xs italic text-muted">
+                    <Forward className="size-3" aria-hidden />
+                    Forwarded
+                  </span>
+                )}
+                {m.replyTo && (
+                  <ReplyQuote reply={m.replyTo} name={name} inChat={externalIds.has(m.replyTo.externalId)} />
+                )}
                 {m.images.length > 0 && <MessageImages images={m.images} />}
                 {m.text && (
                   <p
@@ -84,9 +130,10 @@ export function MessageList({ chat, pending = [], typing = false }: Props) {
                       mine ? "rounded-br-md bg-mine text-mine-ink" : "rounded-bl-md border border-line bg-surface",
                     )}
                   >
-                    {m.text}
+                    <Linkified text={m.text} />
                   </p>
                 )}
+                {m.links.length > 0 && <LinkPreviews links={m.links} />}
               </div>
               {!m.externalId && (
                 <button
@@ -110,7 +157,20 @@ export function MessageList({ chat, pending = [], typing = false }: Props) {
               {message.text}
             </p>
           )}
-          {i === pending.length - 1 && <span className="pt-0.5 text-xs text-muted">Sending…</span>}
+          {i === pending.length - 1 && (
+            <span className="flex items-center gap-2 pt-0.5 text-xs text-muted">
+              Sending…
+              {onStopSending && (
+                <button
+                  type="button"
+                  onClick={onStopSending}
+                  className="h-7 rounded-md border border-line px-2 font-medium text-ink hover:bg-sunken"
+                >
+                  Stop
+                </button>
+              )}
+            </span>
+          )}
         </li>
       ))}
       {typing && (

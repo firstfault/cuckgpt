@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { Search, X } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
+import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/cn";
 import type { DiscordDm } from "@/lib/discord";
 import { discordApi } from "@/lib/discord-client";
@@ -13,7 +14,7 @@ import { actions, findDiscordChat, type DiscordConnection } from "@/lib/store";
 type Props = {
   open: boolean;
   onClose: () => void;
-  connection: DiscordConnection | null;
+  accounts: DiscordConnection[];
   chats: Chat[];
 };
 
@@ -22,8 +23,10 @@ type DmList =
   | { status: "ready"; dms: DiscordDm[] }
   | { status: "error"; message: string };
 
-export function DiscordImportDialog({ open, onClose, connection, chats }: Props) {
+export function DiscordImportDialog({ open, onClose, accounts, chats }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
+  const [pickedId, setPickedId] = useState<string | null>(null);
+  const account = accounts.find((a) => a.me.id === pickedId) ?? accounts[0];
 
   useEffect(() => {
     const dialog = ref.current;
@@ -52,9 +55,20 @@ export function DiscordImportDialog({ open, onClose, connection, chats }: Props)
           <X className="size-5" />
         </button>
       </div>
+      {open && accounts.length > 1 && account && (
+        <div className="px-3 pt-3">
+          <Segmented
+            label="Import from which account"
+            size="sm"
+            value={account.me.id}
+            onChange={setPickedId}
+            options={accounts.map((a) => ({ value: a.me.id, label: `@${a.me.username}` }))}
+          />
+        </div>
+      )}
       {open &&
-        (connection ? (
-          <DmPicker connection={connection} chats={chats} onDone={onClose} />
+        (account ? (
+          <DmPicker key={account.me.id} account={account} accounts={accounts} chats={chats} onDone={onClose} />
         ) : (
           <div className="px-4 py-6 text-sm">
             <p className="text-muted">Connect your Discord account first, then pick who to import.</p>
@@ -71,14 +85,18 @@ export function DiscordImportDialog({ open, onClose, connection, chats }: Props)
 }
 
 function DmPicker({
-  connection,
+  account,
+  accounts,
   chats,
   onDone,
 }: {
-  connection: DiscordConnection;
+  account: DiscordConnection;
+  accounts: DiscordConnection[];
   chats: Chat[];
   onDone: () => void;
 }) {
+  const accountId = account.me.id;
+  const state = { chats, discordAccounts: accounts };
   const [list, setList] = useState<DmList>({ status: "loading" });
   const [query, setQuery] = useState("");
   const [importing, setImporting] = useState<string | null>(null);
@@ -87,17 +105,17 @@ function DmPicker({
   useEffect(() => {
     const controller = new AbortController();
     discordApi
-      .dms(connection.token, controller.signal)
+      .dms(account.token, controller.signal)
       .then((dms) => setList({ status: "ready", dms }))
       .catch((err: unknown) => {
         if (controller.signal.aborted) return;
         setList({ status: "error", message: err instanceof Error ? err.message : "Couldn't load DMs." });
       });
     return () => controller.abort();
-  }, [connection.token]);
+  }, [account.token]);
 
   async function pick(dm: DiscordDm) {
-    const existing = findDiscordChat(chats, dm.channelId);
+    const existing = findDiscordChat(state, accountId, dm.channelId);
     if (existing) {
       actions.selectChat(existing.id);
       onDone();
@@ -106,8 +124,8 @@ function DmPicker({
     setImporting(dm.channelId);
     setImportError(null);
     try {
-      const history = await discordApi.history(connection.token, dm.channelId);
-      actions.importDiscordChat(dm, history);
+      const history = await discordApi.history(account.token, dm.channelId);
+      actions.importDiscordChat(accountId, dm, history);
       onDone();
     } catch (err) {
       setImportError(err instanceof Error ? err.message : "Import failed.");
@@ -171,7 +189,7 @@ function DmPicker({
         {list.status === "ready" && dms.length > 0 && (
           <ul className="grid gap-0.5">
             {dms.map((dm) => {
-              const imported = Boolean(findDiscordChat(chats, dm.channelId));
+              const imported = Boolean(findDiscordChat(state, accountId, dm.channelId));
               const busy = importing === dm.channelId;
               return (
                 <li key={dm.channelId}>

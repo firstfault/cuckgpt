@@ -11,6 +11,7 @@ type Props = {
   onSendNow: () => void;
   onSkip: () => void;
   onRetry: () => void;
+  onStop: () => void;
   onTurnOff: () => void;
 };
 
@@ -28,7 +29,7 @@ function Countdown({ at }: { at: number }) {
 const ghostButton =
   "h-9 shrink-0 rounded-lg px-3 text-sm font-medium text-muted hover:bg-sunken hover:text-ink";
 
-export function AutopilotBar({ name, run, onSendNow, onSkip, onRetry, onTurnOff }: Props) {
+export function AutopilotBar({ name, run, onSendNow, onSkip, onRetry, onStop, onTurnOff }: Props) {
   const status = !run
     ? `On. Replies to ${name} automatically.`
     : run.phase === AutopilotPhase.Waiting
@@ -62,7 +63,15 @@ export function AutopilotBar({ name, run, onSendNow, onSkip, onRetry, onTurnOff 
               Retry
             </button>
           )}
-          {run?.phase === AutopilotPhase.Scheduled ? (
+          {run?.phase === AutopilotPhase.Sending ? (
+            <button
+              type="button"
+              onClick={onStop}
+              className="h-9 shrink-0 rounded-lg bg-ink px-3 text-sm font-semibold text-paper hover:opacity-90"
+            >
+              Stop
+            </button>
+          ) : run?.phase === AutopilotPhase.Scheduled ? (
             <>
               <button type="button" onClick={onSkip} className={ghostButton}>
                 Skip

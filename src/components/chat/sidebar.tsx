@@ -10,12 +10,15 @@ import type { LiveStatus } from "./use-discord-live";
 import { ChatSourceKind, type Chat } from "@/lib/schema";
 
 const LIVE_LABEL: Record<GatewayStatus, string> = {
-  [GatewayStatus.Live]: "Discord live",
-  [GatewayStatus.Connecting]: "Connecting to Discord…",
-  [GatewayStatus.OtherTab]: "Discord live in another tab",
-  [GatewayStatus.Offline]: "Discord offline",
-  [GatewayStatus.AuthFailed]: "Discord token stopped working",
+  [GatewayStatus.Live]: "live",
+  [GatewayStatus.Connecting]: "connecting…",
+  [GatewayStatus.OtherTab]: "live in another tab",
+  [GatewayStatus.Offline]: "offline",
+  [GatewayStatus.AuthFailed]: "token stopped working",
 };
+
+/** Live connection state of one connected Discord account. */
+export type AccountLive = { id: string; username: string; live: LiveStatus };
 
 type Props = {
   chats: Chat[];
@@ -24,8 +27,8 @@ type Props = {
   onNew: () => void;
   onImport: () => void;
   onClose?: () => void;
-  /** Null when no Discord account is connected. */
-  live: LiveStatus | null;
+  /** One entry per connected Discord account. */
+  accounts: AccountLive[];
 };
 
 function preview(chat: Chat): string {
@@ -35,8 +38,7 @@ function preview(chat: Chat): string {
   return last.from === "me" ? `You: ${body}` : body;
 }
 
-export function Sidebar({ chats, activeId, onSelect, onNew, onImport, onClose, live }: Props) {
-  const liveStatus = live?.status ?? null;
+export function Sidebar({ chats, activeId, onSelect, onNew, onImport, onClose, accounts }: Props) {
   return (
     <nav aria-label="Chats" className="flex h-full w-72 flex-col border-r border-line bg-surface">
       <div className="flex h-14 shrink-0 items-center justify-between px-4">
@@ -116,27 +118,29 @@ export function Sidebar({ chats, activeId, onSelect, onNew, onImport, onClose, l
       </ul>
 
       <div className="border-t border-line p-3">
-        {liveStatus && (
-          <p className="flex items-center gap-2 px-3 pb-2 text-xs text-muted" role="status">
+        {accounts.map(({ id, username, live }) => (
+          <p key={id} className="flex items-center gap-2 px-3 pb-2 text-xs text-muted" role="status">
             <span
               aria-hidden
               className={cn(
-                "size-2 rounded-full",
-                liveStatus === GatewayStatus.Live || liveStatus === GatewayStatus.OtherTab
+                "size-2 shrink-0 rounded-full",
+                live.status === GatewayStatus.Live || live.status === GatewayStatus.OtherTab
                   ? "bg-[#2f9e5b]"
-                  : liveStatus === GatewayStatus.AuthFailed
+                  : live.status === GatewayStatus.AuthFailed
                     ? "bg-danger"
                     : "bg-line",
               )}
             />
             <span className="min-w-0">
-              {LIVE_LABEL[liveStatus]}
-              {live?.detail && liveStatus !== GatewayStatus.Live && (
+              <span className="block truncate">
+                {accounts.length > 1 ? `@${username} · ${LIVE_LABEL[live.status]}` : `Discord ${LIVE_LABEL[live.status]}`}
+              </span>
+              {live.detail && live.status !== GatewayStatus.Live && (
                 <span className="block text-[11px] text-muted/90">Last drop: {live.detail}</span>
               )}
             </span>
           </p>
-        )}
+        ))}
         <Link
           href="/settings"
           className="flex h-11 items-center gap-2 rounded-lg px-3 text-sm font-medium hover:bg-sunken"
